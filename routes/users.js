@@ -1,0 +1,645 @@
+const express = require('express');
+const router = express.Router();
+const userController = require('../controllers/userControllers');
+const { authenticateToken } = require('../middleware/auth');
+const upload = require('../middleware/upload');
+
+/**
+ * @swagger
+ * components:
+ *   securitySchemes:
+ *     bearerAuth:
+ *       type: http
+ *       scheme: bearer
+ *       bearerFormat: JWT
+ *   schemas:
+ *     User:
+ *       type: object
+ *       required:
+ *         - name
+ *         - email
+ *         - password
+ *       properties:
+ *         _id:
+ *           type: string
+ *           description: The auto-generated MongoDB ID of the user
+ *         name:
+ *           type: string
+ *           description: The name of the user
+ *         email:
+ *           type: string
+ *           format: email
+ *           description: The unique email of the user
+ *         avatar:
+ *           type: string
+ *           description: URL to user's avatar image
+ *         role:
+ *           type: string
+ *           enum: [USER, ADMIN]
+ *           description: The access level role of the user
+ *         settings:
+ *           type: object
+ *           description: Flexible map of custom user settings
+ *         age:
+ *           type: integer
+ *           description: The age of the user
+ *         phone:
+ *           type: string
+ *           description: The phone number of the user
+ *         isVerified:
+ *           type: boolean
+ *           description: True if the user has verified their email address
+ *         createdAt:
+ *           type: string
+ *           format: date-time
+ *         updatedAt:
+ *           type: string
+ *           format: date-time
+ *       example:
+ *         _id: 60d21b4667d0d8992e610c85
+ *         name: John Doe
+ *         email: johndoe@example.com
+ *         age: 25
+ *         phone: "+84987654321"
+ *         avatar: ""
+ *         role: USER
+ *         settings: {}
+ *         isVerified: false
+ *         createdAt: 2026-06-09T14:55:00.000Z
+ *         updatedAt: 2026-06-09T14:55:00.000Z
+ */
+
+/**
+ * @swagger
+ * tags:
+ *   name: Users
+ *   description: User management and authentication endpoints
+ */
+
+/**
+ * @swagger
+ * /users/register:
+ *   post:
+ *     summary: Register a new user and generate verification OTP
+ *     tags: [Users]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - name
+ *               - email
+ *               - password
+ *               - confirmPassword
+ *             properties:
+ *               name:
+ *                 type: string
+ *                 example: John Doe
+ *               email:
+ *                 type: string
+ *                 format: email
+ *                 example: johndoe@example.com
+ *               password:
+ *                 type: string
+ *                 format: password
+ *                 example: securePassword123
+ *               confirmPassword:
+ *                 type: string
+ *                 format: password
+ *                 example: securePassword123
+ *     responses:
+ *       201:
+ *         description: User registered, verification code generated
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Registration successful. Please check your email for the verification code.
+ *       400:
+ *         description: Missing fields or email already exists (and is verified)
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: false
+ *                 message:
+ *                   type: string
+ *                   example: A user with this email already exists.
+ *       500:
+ *         description: Server error during registration
+ */
+
+/**
+ * @swagger
+ * /users/verify-email:
+ *   post:
+ *     summary: Verify email using 6-digit OTP
+ *     tags: [Users]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - email
+ *               - otp
+ *             properties:
+ *               email:
+ *                 type: string
+ *                 format: email
+ *                 example: johndoe@example.com
+ *               otp:
+ *                 type: string
+ *                 example: "123456"
+ *     responses:
+ *       200:
+ *         description: Email verified successfully, returns JWT token
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Email verified successfully.
+ *                 token:
+ *                   type: string
+ *                   example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+ *       400:
+ *         description: Invalid/expired OTP code, or email already verified
+ *       404:
+ *         description: User not found
+ *       500:
+ *         description: Server error during verification
+ */
+
+/**
+ * @swagger
+ * /users/resend-otp:
+ *   post:
+ *     summary: Resend 6-digit verification OTP
+ *     tags: [Users]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - email
+ *             properties:
+ *               email:
+ *                 type: string
+ *                 format: email
+ *                 example: johndoe@example.com
+ *     responses:
+ *       200:
+ *         description: New OTP code generated and sent
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: A new verification code has been sent to your email.
+ *       400:
+ *         description: Email already verified or missing fields
+ *       404:
+ *         description: User not found
+ *       500:
+ *         description: Server error
+ */
+
+/**
+ * @swagger
+ * /users/login:
+ *   post:
+ *     summary: Login user and retrieve JWT token
+ *     tags: [Users]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - email
+ *               - password
+ *             properties:
+ *               email:
+ *                 type: string
+ *                 format: email
+ *                 example: johndoe@example.com
+ *               password:
+ *                 type: string
+ *                 format: password
+ *                 example: securePassword123
+ *     responses:
+ *       200:
+ *         description: Login successful
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Login successful.
+ *                 token:
+ *                   type: string
+ *                   example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+ *       400:
+ *         description: Missing email or password
+ *       401:
+ *         description: Invalid email or password
+ *       403:
+ *         description: Email is not verified
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: false
+ *                 isVerified:
+ *                   type: boolean
+ *                   example: false
+ *                 message:
+ *                   type: string
+ *                   example: Email is not verified. Please verify your email first.
+ *       500:
+ *         description: Server error during login
+ */
+
+// Public routes
+router.post('/register', userController.register);
+router.post('/verify-email', userController.verifyEmail);
+router.post('/resend-otp', userController.resendOtp);
+router.post('/login', userController.login);
+
+/**
+ * @swagger
+ * /users/forgot-password:
+ *   post:
+ *     summary: Request password reset OTP code
+ *     tags: [Users]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - email
+ *             properties:
+ *               email:
+ *                 type: string
+ *                 format: email
+ *                 example: johndoe@example.com
+ *     responses:
+ *       200:
+ *         description: Reset code generated and sent successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Password reset code has been sent to your email.
+ *       400:
+ *         description: Missing email
+ *       404:
+ *         description: User not found
+ *       500:
+ *         description: Server error
+ */
+router.post('/forgot-password', userController.forgotPassword);
+
+/**
+ * @swagger
+ * /users/reset-password:
+ *   post:
+ *     summary: Reset password using 6-digit OTP code
+ *     tags: [Users]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - email
+ *               - otp
+ *               - newPassword
+ *             properties:
+ *               email:
+ *                 type: string
+ *                 format: email
+ *                 example: johndoe@example.com
+ *               otp:
+ *                 type: string
+ *                 example: "123456"
+ *               newPassword:
+ *                 type: string
+ *                 format: password
+ *                 example: newSecurePassword123
+ *     responses:
+ *       200:
+ *         description: Password reset successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Password reset successfully. You can now login with your new password.
+ *       400:
+ *         description: Missing fields or invalid/expired OTP code
+ *       404:
+ *         description: User not found
+ *       500:
+ *         description: Server error
+ */
+router.post('/reset-password', userController.resetPassword);
+
+/**
+ * @swagger
+ * /users/profile:
+ *   get:
+ *     summary: Get user profile details
+ *     tags: [Users]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Profile details retrieved successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 data:
+ *                   $ref: '#/components/schemas/User'
+ *       401:
+ *         description: Access denied or invalid token
+ *       500:
+ *         description: Server error
+ */
+router.get('/profile', authenticateToken, userController.getProfile);
+
+/**
+ * @swagger
+ * /users/profile:
+ *   put:
+ *     summary: Update user profile
+ *     tags: [Users]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         multipart/form-data:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               name:
+ *                 type: string
+ *                 description: The new name of the user
+ *                 example: Jane Doe
+ *               age:
+ *                 type: integer
+ *                 description: The age of the user
+ *                 example: 25
+ *               phone:
+ *                 type: string
+ *                 description: The phone number of the user
+ *                 example: "+84987654321"
+ *               settings:
+ *                 type: string
+ *                 description: JSON string representing updated user settings
+ *                 example: '{"theme": "dark", "notifications": true}'
+ *               avatar:
+ *                 type: string
+ *                 format: binary
+ *                 description: The new avatar image file (JPEG, JPG, PNG, WEBP)
+ *     responses:
+ *       200:
+ *         description: Profile updated successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Profile updated successfully.
+ *                 data:
+ *                   $ref: '#/components/schemas/User'
+ *       400:
+ *         description: Invalid input parameters or file upload constraints exceeded
+ *       401:
+ *         description: Access denied or invalid token
+ *       500:
+ *         description: Server error
+ */
+router.put('/profile', authenticateToken, (req, res, next) => {
+  upload.single('avatar')(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({
+        success: false,
+        message: err.message
+      });
+    }
+    next();
+  });
+}, userController.updateProfile);
+
+/**
+ * @swagger
+ * /users/change-password:
+ *   put:
+ *     summary: Change user password
+ *     tags: [Users]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - currentPassword
+ *               - newPassword
+ *               - confirmNewPassword
+ *             properties:
+ *               currentPassword:
+ *                 type: string
+ *                 format: password
+ *                 description: The user's current password
+ *                 example: OldPassword123!
+ *               newPassword:
+ *                 type: string
+ *                 format: password
+ *                 description: The new password to set
+ *                 example: NewSecurePassword123!
+ *               confirmNewPassword:
+ *                 type: string
+ *                 format: password
+ *                 description: Confirmation of the new password (must match newPassword)
+ *                 example: NewSecurePassword123!
+ *     responses:
+ *       200:
+ *         description: Password changed successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Password changed successfully.
+ *       400:
+ *         description: Missing fields or incorrect current password
+ *       401:
+ *         description: Access denied or invalid token
+ *       500:
+ *         description: Server error
+ */
+router.put('/change-password', authenticateToken, userController.changePassword);
+
+/**
+ * @swagger
+ * /users/google-login:
+ *   post:
+ *     summary: Login or Register a user via Google OAuth ID Token
+ *     tags: [Users]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - idToken
+ *             properties:
+ *               idToken:
+ *                 type: string
+ *                 description: The Google ID Token returned by Google OAuth client
+ *                 example: mock_google_token_john@example.com_John%20Doe_googleid12345
+ *     responses:
+ *       200:
+ *         description: Google login/registration successful, returns JWT token
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Google login successful.
+ *                 token:
+ *                   type: string
+ *                   example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+ *       400:
+ *         description: Missing or invalid Google ID Token
+ *       500:
+ *         description: Server error
+ */
+router.post('/google-login', userController.loginGoogle);
+
+/**
+ * @swagger
+ * /users/set-password:
+ *   put:
+ *     summary: Set a password for a user registered via Google OAuth
+ *     tags: [Users]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - password
+ *               - confirmPassword
+ *             properties:
+ *               password:
+ *                 type: string
+ *                 format: password
+ *                 description: The new password to set for the account
+ *                 example: NewSecurePassword123!
+ *               confirmPassword:
+ *                 type: string
+ *                 format: password
+ *                 description: Password confirmation (must match password)
+ *                 example: NewSecurePassword123!
+ *     responses:
+ *       200:
+ *         description: Password set successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Password set successfully. You can now login using either Google or your email/password.
+ *       400:
+ *         description: Missing fields, passwords mismatch, or password already set
+ *       401:
+ *         description: Access denied or invalid token
+ *       500:
+ *         description: Server error
+ */
+router.put('/set-password', authenticateToken, userController.setPassword);
+
+module.exports = router;
