@@ -1,0 +1,843 @@
+const Task = require('../models/Task');
+const Notification = require('../models/Notification');
+
+// Create a new task
+exports.createTask = async (req, res) => {
+  try {
+    const { title, description, priority, deadline, tag, tags, subtasks } = req.body;
+
+    // Validate title (required)
+    if (!title || title.trim() === '') {
+      return res.status(400).json({
+        success: false,
+        message: 'Title is required.'
+      });
+    }
+
+    // Normalize and validate priority (LOW, MEDIUM, HIGH)
+    let normalizedPriority = 'MEDIUM';
+    if (priority) {
+      normalizedPriority = priority.toUpperCase();
+      if (!['LOW', 'MEDIUM', 'HIGH'].includes(normalizedPriority)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Priority must be LOW, MEDIUM, or HIGH.'
+        });
+      }
+    }
+
+    // Support both 'tag' (single/array) and 'tags' (array) inputs to be flexible
+    let finalTags = [];
+    if (tags && Array.isArray(tags)) {
+      finalTags = tags;
+    } else if (tag) {
+      finalTags = Array.isArray(tag) ? tag : [tag];
+    }
+
+    // Process and validate subtasks if provided
+    let finalSubtasks = [];
+    if (subtasks) {
+      if (!Array.isArray(subtasks)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Subtasks must be an array of objects.'
+        });
+      }
+      for (const item of subtasks) {
+        if (!item.title || typeof item.title !== 'string' || item.title.trim() === '') {
+          return res.status(400).json({
+            success: false,
+            message: 'Each subtask must have a valid non-empty title.'
+          });
+        }
+        finalSubtasks.push({
+          title: item.title.trim(),
+          isCompleted: !!item.isCompleted
+        });
+      }
+    }
+
+    // Validate deadline (must be today or in the future)
+    let parsedDeadline = null;
+    if (deadline) {
+      const deadlineDate = new Date(deadline);
+      if (isNaN(deadlineDate.getTime())) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid deadline date format.'
+        });
+      }
+
+      const startOfToday = new Date();
+      startOfToday.setHours(0, 0, 0, 0);
+
+      if (deadlineDate < startOfToday) {
+        return res.status(400).json({
+          success: false,
+          message: 'Deadline must be today or a future date.'
+        });
+      }
+      parsedDeadline = deadlineDate;
+    }
+
+    // Build task data
+    const taskData = {
+      title: title.trim(),
+      description: description || '',
+      priority: normalizedPriority,
+      deadline: parsedDeadline,
+      tags: finalTags,
+      subtasks: finalSubtasks,
+      userId: req.user._id,
+      status: 'TODO',
+      completedAt: null
+    };
+
+    const task = new Task(taskData);
+    await task.save();
+
+    return res.status(201).json({
+      success: true,
+      message: 'Task created successfully.',
+      data: task
+    });
+
+  } catch (error) {
+    console.error('Create task error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while creating task.',
+      error: error.message
+    });
+  }
+};
+
+// Update an existing task
+exports.updateTask = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { title, description, priority, deadline, tag, tags, subtasks } = req.body;
+
+    // Fetch task and ensure it belongs to authenticated user
+    const task = await Task.findOne({ _id: id, userId: req.user._id });
+    if (!task) {
+      return res.status(404).json({
+        success: false,
+        message: 'Task not found.'
+      });
+    }
+
+    // Update title if provided
+    if (title !== undefined) {
+      if (title.trim() === '') {
+        return res.status(400).json({
+          success: false,
+          message: 'Title cannot be empty.'
+        });
+      }
+      task.title = title.trim();
+    }
+
+    // Update description if provided
+    if (description !== undefined) {
+      task.description = description;
+    }
+
+    // Update priority if provided
+    if (priority !== undefined) {
+      const normalizedPriority = priority.toUpperCase();
+      if (!['LOW', 'MEDIUM', 'HIGH'].includes(normalizedPriority)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Priority must be LOW, MEDIUM, or HIGH.'
+        });
+      }
+      task.priority = normalizedPriority;
+    }
+
+    // Update tags/tag if provided
+    if (tags !== undefined || tag !== undefined) {
+      let finalTags = [];
+      if (tags && Array.isArray(tags)) {
+        finalTags = tags;
+      } else if (tag) {
+        finalTags = Array.isArray(tag) ? tag : [tag];
+      }
+      task.tags = finalTags;
+    }
+
+    // Update deadline if provided
+    if (deadline !== undefined) {
+      if (deadline === null || deadline === '') {
+        task.deadline = null;
+      } else {
+        const deadlineDate = new Date(deadline);
+        if (isNaN(deadlineDate.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid deadline date format.'
+          });
+        }
+
+        const startOfToday = new Date();
+        startOfToday.setHours(0, 0, 0, 0);
+
+        if (deadlineDate < startOfToday) {
+          return res.status(400).json({
+            success: false,
+            message: 'Deadline must be today or a future date.'
+          });
+        }
+        task.deadline = deadlineDate;
+      }
+    }
+
+    // Update subtasks if provided
+    if (subtasks !== undefined) {
+      if (!Array.isArray(subtasks)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Subtasks must be an array of objects.'
+        });
+      }
+      const finalSubtasks = [];
+      for (const item of subtasks) {
+        if (!item.title || typeof item.title !== 'string' || item.title.trim() === '') {
+          return res.status(400).json({
+            success: false,
+            message: 'Each subtask must have a valid non-empty title.'
+          });
+        }
+        const subtaskObj = {
+          title: item.title.trim(),
+          isCompleted: !!item.isCompleted
+        };
+        if (item._id) {
+          subtaskObj._id = item._id;
+        }
+        finalSubtasks.push(subtaskObj);
+      }
+      task.subtasks = finalSubtasks;
+    }
+
+    await task.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Task updated successfully.',
+      data: task
+    });
+
+  } catch (error) {
+    console.error('Update task error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while updating task.',
+      error: error.message
+    });
+  }
+};
+
+// Update task status
+exports.updateTaskStatus = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body;
+
+    if (!status) {
+      return res.status(400).json({
+        success: false,
+        message: 'Status is required.'
+      });
+    }
+
+    const normalizedStatus = status.toUpperCase();
+    if (!['TODO', 'IN_PROGRESS', 'DONE'].includes(normalizedStatus)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Status must be TODO, IN_PROGRESS, or DONE.'
+      });
+    }
+
+    // Fetch task and ensure it belongs to authenticated user
+    const task = await Task.findOne({ _id: id, userId: req.user._id });
+    if (!task) {
+      return res.status(404).json({
+        success: false,
+        message: 'Task not found.'
+      });
+    }
+
+    task.status = normalizedStatus;
+
+    // Manage completion timestamp
+    if (normalizedStatus === 'DONE') {
+      task.completedAt = new Date();
+    } else {
+      task.completedAt = null;
+    }
+
+    await task.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Task status updated successfully.',
+      data: task
+    });
+
+  } catch (error) {
+    console.error('Update task status error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while updating task status.',
+      error: error.message
+    });
+  }
+};
+
+// Get task analytics/dashboard data
+exports.getTaskAnalytics = async (req, res) => {
+  try {
+    const tasks = await Task.find({ userId: req.user._id });
+
+    let todoCount = 0;
+    let inProgressCount = 0;
+    let completedCount = 0;
+
+    tasks.forEach(task => {
+      if (task.status === 'TODO') todoCount++;
+      else if (task.status === 'IN_PROGRESS') inProgressCount++;
+      else if (task.status === 'DONE') completedCount++;
+    });
+
+    const totalTasks = tasks.length;
+    const completionRate = totalTasks > 0 ? Math.round((completedCount / totalTasks) * 100) : 0;
+    const completionRateDisplay = `${completionRate}%`;
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        totalTasks,
+        todoCount,
+        inProgressCount,
+        completedCount,
+        completionRate,
+        completionRateDisplay
+      }
+    });
+
+  } catch (error) {
+    console.error('Get task analytics error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while fetching task analytics.',
+      error: error.message
+    });
+  }
+};
+
+// Get all tasks for the logged in user with optional filters, search, sorting and pagination
+exports.getTasks = async (req, res) => {
+  try {
+    const filter = { userId: req.user._id };
+
+    // Filter by status
+    if (req.query.status) {
+      const statuses = req.query.status.split(',').map(s => s.trim().toUpperCase());
+      filter.status = { $in: statuses };
+    }
+
+    // Filter by priority
+    if (req.query.priority) {
+      const priorities = req.query.priority.split(',').map(p => p.trim().toUpperCase());
+      filter.priority = { $in: priorities };
+    }
+
+    // Filter by tags (matches any of the tags in query)
+    if (req.query.tags) {
+      const tagsArray = req.query.tags.split(',').map(t => t.trim());
+      filter.tags = { $in: tagsArray };
+    }
+
+    // Search query in title or description
+    if (req.query.search) {
+      const searchRegex = new RegExp(req.query.search, 'i');
+      filter.$or = [
+        { title: searchRegex },
+        { description: searchRegex }
+      ];
+    }
+
+    // Sorting
+    let sortField = 'createdAt';
+    let sortOrder = -1; // Descending by default
+    if (req.query.sortBy) {
+      sortField = req.query.sortBy;
+    }
+    if (req.query.order) {
+      sortOrder = req.query.order.toLowerCase() === 'asc' ? 1 : -1;
+    }
+    const sortOption = { [sortField]: sortOrder };
+
+    // Pagination
+    const page = parseInt(req.query.page, 10) || 1;
+    const limit = parseInt(req.query.limit, 10) || 10;
+    const skip = (page - 1) * limit;
+
+    const total = await Task.countDocuments(filter);
+    const tasks = await Task.find(filter)
+      .sort(sortOption)
+      .skip(skip)
+      .limit(limit);
+
+    return res.status(200).json({
+      success: true,
+      data: tasks,
+      pagination: {
+        total,
+        page,
+        limit,
+        pages: Math.ceil(total / limit)
+      }
+    });
+
+  } catch (error) {
+    console.error('Get tasks error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while fetching tasks.',
+      error: error.message
+    });
+  }
+};
+
+// Get a single task by ID
+exports.getTaskById = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const task = await Task.findOne({ _id: id, userId: req.user._id });
+
+    if (!task) {
+      return res.status(404).json({
+        success: false,
+        message: 'Task not found.'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: task
+    });
+
+  } catch (error) {
+    console.error('Get task by ID error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while fetching task.',
+      error: error.message
+    });
+  }
+};
+
+// Check for overdue or approaching tasks (used to fetch status for Dashboard, without sending email notifications)
+exports.checkDeadlines = async (req, res) => {
+  try {
+    const now = new Date();
+    const twoDaysLater = new Date();
+    twoDaysLater.setDate(now.getDate() + 2);
+
+    const tasks = await Task.find({
+      userId: req.user._id,
+      status: { $ne: 'DONE' },
+      deadline: { $ne: null }
+    });
+
+    const overdue = [];
+    const approaching = [];
+
+    tasks.forEach(task => {
+      if (task.deadline < now) {
+        overdue.push(task);
+      } else if (task.deadline <= twoDaysLater) {
+        approaching.push(task);
+      }
+    });
+
+    // Create database notifications for these tasks if they do not exist today
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+
+    const endOfToday = new Date();
+    endOfToday.setHours(23, 59, 59, 999);
+
+    const createNotificationToday = async (task, type, title, message) => {
+      const existing = await Notification.findOne({
+        userId: req.user._id,
+        taskId: task._id,
+        type: type,
+        createdAt: { $gte: startOfToday, $lte: endOfToday }
+      });
+
+      if (!existing) {
+        const notification = new Notification({
+          userId: req.user._id,
+          taskId: task._id,
+          type: type,
+          title: title,
+          message: message,
+          isRead: false
+        });
+        await notification.save();
+        console.log(`[API]: Created DB notification for task "${task.title}" (${type}) for user ${req.user.email}`);
+      }
+    };
+
+    for (const t of overdue) {
+      await createNotificationToday(
+        t,
+        'OVERDUE',
+        '⚠️ Cảnh báo: Công việc quá hạn',
+        `Công việc "${t.title}" đã quá hạn vào ngày ${new Date(t.deadline).toLocaleDateString('vi-VN')}.`
+      );
+    }
+
+    for (const t of approaching) {
+      await createNotificationToday(
+        t,
+        'APPROACHING',
+        '⏰ Nhắc nhở: Công việc sắp hết hạn',
+        `Công việc "${t.title}" sắp đến hạn vào ngày ${new Date(t.deadline).toLocaleDateString('vi-VN')}.`
+      );
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        overdue,
+        approaching
+      }
+    });
+
+  } catch (error) {
+    console.error('Check deadlines error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while checking deadlines.',
+      error: error.message
+    });
+  }
+};
+
+// Delete an existing task
+exports.deleteTask = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const task = await Task.findOneAndDelete({ _id: id, userId: req.user._id });
+
+    if (!task) {
+      return res.status(404).json({
+        success: false,
+        message: 'Task not found.'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Task deleted successfully.',
+      data: task
+    });
+
+  } catch (error) {
+    console.error('Delete task error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while deleting task.',
+      error: error.message
+    });
+  }
+};
+
+// Add a subtask to a task
+exports.addSubtask = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { title, isCompleted } = req.body;
+
+    if (!title || typeof title !== 'string' || title.trim() === '') {
+      return res.status(400).json({
+        success: false,
+        message: 'Subtask title is required and must be a valid non-empty string.'
+      });
+    }
+
+    const task = await Task.findOne({ _id: id, userId: req.user._id });
+    if (!task) {
+      return res.status(404).json({
+        success: false,
+        message: 'Task not found.'
+      });
+    }
+
+    task.subtasks.push({
+      title: title.trim(),
+      isCompleted: !!isCompleted
+    });
+
+    await task.save();
+
+    const newSubtask = task.subtasks[task.subtasks.length - 1];
+
+    return res.status(201).json({
+      success: true,
+      message: 'Subtask added successfully.',
+      data: task,
+      subtask: newSubtask
+    });
+  } catch (error) {
+    console.error('Add subtask error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while adding subtask.',
+      error: error.message
+    });
+  }
+};
+
+// Update a single subtask
+exports.updateSubtask = async (req, res) => {
+  try {
+    const { id, subtaskId } = req.params;
+    const { title, isCompleted } = req.body;
+
+    const task = await Task.findOne({ _id: id, userId: req.user._id });
+    if (!task) {
+      return res.status(404).json({
+        success: false,
+        message: 'Task not found.'
+      });
+    }
+
+    const subtask = task.subtasks.id(subtaskId);
+    if (!subtask) {
+      return res.status(404).json({
+        success: false,
+        message: 'Subtask not found.'
+      });
+    }
+
+    if (title !== undefined) {
+      if (typeof title !== 'string' || title.trim() === '') {
+        return res.status(400).json({
+          success: false,
+          message: 'Subtask title must be a valid non-empty string.'
+        });
+      }
+      subtask.title = title.trim();
+    }
+
+    if (isCompleted !== undefined) {
+      subtask.isCompleted = !!isCompleted;
+    }
+
+    await task.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Subtask updated successfully.',
+      data: task
+    });
+  } catch (error) {
+    console.error('Update subtask error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while updating subtask.',
+      error: error.message
+    });
+  }
+};
+
+// Delete a subtask
+exports.deleteSubtask = async (req, res) => {
+  try {
+    const { id, subtaskId } = req.params;
+
+    const task = await Task.findOne({ _id: id, userId: req.user._id });
+    if (!task) {
+      return res.status(404).json({
+        success: false,
+        message: 'Task not found.'
+      });
+    }
+
+    const subtask = task.subtasks.id(subtaskId);
+    if (!subtask) {
+      return res.status(404).json({
+        success: false,
+        message: 'Subtask not found.'
+      });
+    }
+
+    task.subtasks.pull(subtaskId);
+    await task.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Subtask deleted successfully.',
+      data: task
+    });
+  } catch (error) {
+    console.error('Delete subtask error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while deleting subtask.',
+      error: error.message
+    });
+  }
+};
+
+// GET /tasks/dashboard
+exports.getTasksDashboard = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const now = new Date();
+
+    // 1. Get all user tasks
+    const tasks = await Task.find({ userId });
+
+    let todoCount = 0;
+    let inProgressCount = 0;
+    let completedCount = 0;
+    let overdueCount = 0;
+
+    let highPriorityCount = 0;
+    let mediumPriorityCount = 0;
+    let lowPriorityCount = 0;
+
+    tasks.forEach(task => {
+      // Status counting
+      if (task.status === 'TODO') {
+        todoCount++;
+        if (task.deadline && task.deadline < now) {
+          overdueCount++;
+        }
+      } else if (task.status === 'IN_PROGRESS') {
+        inProgressCount++;
+        if (task.deadline && task.deadline < now) {
+          overdueCount++;
+        }
+      } else if (task.status === 'DONE') {
+        completedCount++;
+      }
+
+      // Priority counting
+      if (task.priority === 'HIGH') highPriorityCount++;
+      else if (task.priority === 'MEDIUM') mediumPriorityCount++;
+      else if (task.priority === 'LOW') lowPriorityCount++;
+    });
+
+    const totalTasks = tasks.length;
+    const completionRate = totalTasks > 0 ? Math.round((completedCount / totalTasks) * 100) : 0;
+
+    // 2. Fetch 5 upcoming tasks (not DONE, sorted by deadline ascending)
+    const upcomingTasks = await Task.find({
+      userId,
+      status: { $ne: 'DONE' },
+      deadline: { $ne: null }
+    })
+      .sort({ deadline: 1 })
+      .limit(5);
+
+    // 3. Fetch 5 recently updated tasks
+    const recentTasks = await Task.find({ userId })
+      .sort({ updatedAt: -1 })
+      .limit(5);
+
+    // 4. Calculate task completions in the last 7 days
+    const weeklyCompletions = [];
+    const weekdaysVN = ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ Nhật'];
+    
+    // Find the Monday of this week
+    const getMonday = (date) => {
+      const d = new Date(date);
+      const day = d.getDay();
+      const diff = d.getDate() - day + (day === 0 ? -6 : 1);
+      const monday = new Date(d.setDate(diff));
+      monday.setHours(0, 0, 0, 0);
+      return monday;
+    };
+    
+    const monday = getMonday(now);
+
+    for (let i = 0; i < 7; i++) {
+      const dayDate = new Date(monday);
+      dayDate.setDate(monday.getDate() + i);
+      
+      const startOfDay = new Date(dayDate);
+      startOfDay.setHours(0, 0, 0, 0);
+      const endOfDay = new Date(dayDate);
+      endOfDay.setHours(23, 59, 59, 999);
+
+      const logsCount = await Task.countDocuments({
+        userId,
+        status: 'DONE',
+        completedAt: { $gte: startOfDay, $lte: endOfDay }
+      });
+
+      const year = dayDate.getFullYear();
+      const month = String(dayDate.getMonth() + 1).padStart(2, '0');
+      const day = String(dayDate.getDate()).padStart(2, '0');
+      const formattedDate = `${year}-${month}-${day}`;
+
+      weeklyCompletions.push({
+        date: formattedDate,
+        dayName: weekdaysVN[i],
+        completedCount: logsCount
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        totalTasksCount: totalTasks,
+        completionRate,
+        statusCounts: {
+          todo: todoCount,
+          inProgress: inProgressCount,
+          completed: completedCount,
+          overdue: overdueCount
+        },
+        priorityCounts: {
+          high: highPriorityCount,
+          medium: mediumPriorityCount,
+          low: lowPriorityCount
+        },
+        upcomingTasks: upcomingTasks.map(t => ({
+          id: t._id,
+          title: t.title,
+          priority: t.priority,
+          status: t.status,
+          deadline: t.deadline
+        })),
+        recentTasks: recentTasks.map(t => ({
+          id: t._id,
+          title: t.title,
+          priority: t.priority,
+          status: t.status,
+          updatedAt: t.updatedAt
+        })),
+        weeklyCompletions
+      }
+    });
+
+  } catch (error) {
+    console.error('Get tasks dashboard error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while fetching tasks dashboard.',
+      error: error.message
+    });
+  }
+};
+
+
