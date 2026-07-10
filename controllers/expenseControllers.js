@@ -1,0 +1,500 @@
+const Expense = require('../models/Expense');
+const Category = require('../models/Category');
+
+// POST /expenses (Create a new expense or income record)
+exports.createExpense = async (req, res) => {
+  try {
+    const { amount, type, categoryId, note, paymentMethod, transactionDate } = req.body;
+
+    // Validate amount
+    if (amount === undefined || amount === null) {
+      return res.status(400).json({
+        success: false,
+        message: 'Amount is required.'
+      });
+    }
+    const parsedAmount = Number(amount);
+    if (isNaN(parsedAmount) || parsedAmount <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Amount must be a positive number.'
+      });
+    }
+
+    // Validate type
+    if (!type || !['INCOME', 'EXPENSE'].includes(type.toUpperCase())) {
+      return res.status(400).json({
+        success: false,
+        message: 'Type must be either INCOME or EXPENSE.'
+      });
+    }
+    const normalizedType = type.toUpperCase();
+
+    // Validate categoryId
+    if (!categoryId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Category ID is required.'
+      });
+    }
+
+    // Verify category exists for this user with matching type
+    const categoryExists = await Category.findOne({
+      _id: categoryId,
+      userId: req.user._id,
+      type: normalizedType
+    });
+
+    if (!categoryExists) {
+      return res.status(404).json({
+        success: false,
+        message: `Category not found for this user under type ${normalizedType}. Please create the category first.`
+      });
+    }
+
+    const expense = new Expense({
+      userId: req.user._id,
+      amount: parsedAmount,
+      type: normalizedType,
+      categoryId: categoryExists._id,
+      note: note || '',
+      paymentMethod: paymentMethod || 'CASH',
+      transactionDate: transactionDate ? new Date(transactionDate) : new Date()
+    });
+
+    await expense.save();
+    await expense.populate('categoryId', 'name icon color type');
+
+    return res.status(201).json({
+      success: true,
+      message: 'Expense record created successfully.',
+      data: expense
+    });
+
+  } catch (error) {
+    console.error('Create expense error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while creating expense record.',
+      error: error.message
+    });
+  }
+};
+
+// GET /expenses (Retrieve list of expenses with queries & pagination)
+exports.getExpenses = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const page = parseInt(req.query.page, 10) || 1;
+    const limit = parseInt(req.query.limit, 10) || 20;
+    const skip = (page - 1) * limit;
+
+    const filter = { userId };
+
+    // Filter by type
+    if (req.query.type) {
+      const typeUpper = req.query.type.toUpperCase();
+      if (['INCOME', 'EXPENSE'].includes(typeUpper)) {
+        filter.type = typeUpper;
+      }
+    }
+
+    // Filter by categoryId
+    if (req.query.categoryId) {
+      filter.categoryId = req.query.categoryId;
+    }
+
+    // Filter by note search
+    if (req.query.search) {
+      filter.note = { $regex: new RegExp(req.query.search.trim(), 'i') };
+    }
+
+    // Filter by transaction date range
+    if (req.query.startDate || req.query.endDate) {
+      filter.transactionDate = {};
+      if (req.query.startDate) {
+        filter.transactionDate.$gte = new Date(req.query.startDate);
+      }
+      if (req.query.endDate) {
+        filter.transactionDate.$lte = new Date(req.query.endDate);
+      }
+    }
+
+    const total = await Expense.countDocuments(filter);
+    
+    // Sort: Newest transactionDate first, then newest createdAt
+    const expenses = await Expense.find(filter)
+      .sort({ transactionDate: -1, createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .populate('categoryId', 'name icon color type');
+
+    return res.status(200).json({
+      success: true,
+      data: expenses,
+      pagination: {
+        total,
+        page,
+        limit,
+        pages: Math.ceil(total / limit)
+      }
+    });
+
+  } catch (error) {
+    console.error('Get expenses error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while fetching expense records.',
+      error: error.message
+    });
+  }
+};
+
+// GET /expenses/:id (Retrieve a single expense record)
+exports.getExpenseById = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const expense = await Expense.findOne({ _id: id, userId: req.user._id }).populate('categoryId', 'name icon color type');
+    if (!expense) {
+      return res.status(404).json({
+        success: false,
+        message: 'Expense record not found.'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: expense
+    });
+
+  } catch (error) {
+    console.error('Get expense by id error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while fetching expense record.',
+      error: error.message
+    });
+  }
+};
+
+// PUT /expenses/:id (Update an expense record)
+exports.updateExpense = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { amount, type, categoryId, note, paymentMethod, transactionDate } = req.body;
+
+    const expense = await Expense.findOne({ _id: id, userId: req.user._id });
+    if (!expense) {
+      return res.status(404).json({
+        success: false,
+        message: 'Expense record not found.'
+      });
+    }
+
+    // Validate amount if updated
+    if (amount !== undefined) {
+      const parsedAmount = Number(amount);
+      if (isNaN(parsedAmount) || parsedAmount <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Amount must be a positive number.'
+        });
+      }
+      expense.amount = parsedAmount;
+    }
+
+    // Capture target type and categoryId to validate existence
+    const targetType = type ? type.toUpperCase() : expense.type;
+    const targetCategoryId = categoryId ? categoryId : expense.categoryId;
+
+    if (type !== undefined) {
+      if (!['INCOME', 'EXPENSE'].includes(targetType)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Type must be either INCOME or EXPENSE.'
+        });
+      }
+      expense.type = targetType;
+    }
+
+    // Validate category existence if type or categoryId is updated
+    if (categoryId !== undefined || type !== undefined) {
+      if (!targetCategoryId) {
+        return res.status(400).json({
+          success: false,
+          message: 'Category ID is required.'
+        });
+      }
+
+      const categoryExists = await Category.findOne({
+        _id: targetCategoryId,
+        userId: req.user._id,
+        type: targetType
+      });
+
+      if (!categoryExists) {
+        return res.status(404).json({
+          success: false,
+          message: `Category not found for this user under type ${targetType}.`
+        });
+      }
+
+      expense.categoryId = categoryExists._id;
+    }
+
+    if (note !== undefined) expense.note = note;
+    if (paymentMethod !== undefined) expense.paymentMethod = paymentMethod;
+    if (transactionDate !== undefined) {
+      expense.transactionDate = transactionDate ? new Date(transactionDate) : new Date();
+    }
+
+    await expense.save();
+    await expense.populate('categoryId', 'name icon color type');
+
+    return res.status(200).json({
+      success: true,
+      message: 'Expense record updated successfully.',
+      data: expense
+    });
+
+  } catch (error) {
+    console.error('Update expense error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while updating expense record.',
+      error: error.message
+    });
+  }
+};
+
+// DELETE /expenses/:id (Delete an expense record)
+exports.deleteExpense = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const expense = await Expense.findOne({ _id: id, userId: req.user._id });
+    if (!expense) {
+      return res.status(404).json({
+        success: false,
+        message: 'Expense record not found.'
+      });
+    }
+
+    await Expense.deleteOne({ _id: id });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Expense record deleted successfully.'
+    });
+
+  } catch (error) {
+    console.error('Delete expense error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while deleting expense record.',
+      error: error.message
+    });
+  }
+};
+
+// GET /expenses/dashboard (Financial dashboard metrics)
+exports.getExpenseDashboard = async (req, res) => {
+  try {
+    const userId = req.user._id;
+
+    // Boundaries of current month in local time
+    const now = new Date();
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+
+    // 1. Calculate Monthly Income Sum
+    const incomeAgg = await Expense.aggregate([
+      {
+        $match: {
+          userId: userId,
+          type: 'INCOME',
+          transactionDate: { $gte: startOfMonth, $lte: endOfMonth }
+        }
+      },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: '$amount' }
+        }
+      }
+    ]);
+    const totalIncome = incomeAgg.length > 0 ? incomeAgg[0].total : 0;
+
+    // 2. Calculate Monthly Expense Sum
+    const expenseAgg = await Expense.aggregate([
+      {
+        $match: {
+          userId: userId,
+          type: 'EXPENSE',
+          transactionDate: { $gte: startOfMonth, $lte: endOfMonth }
+        }
+      },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: '$amount' }
+        }
+      }
+    ]);
+    const totalExpense = expenseAgg.length > 0 ? expenseAgg[0].total : 0;
+
+    const balance = totalIncome - totalExpense;
+
+    // 3. Fetch Recent Transactions
+    const recentTransactions = await Expense.find({ userId })
+      .sort({ transactionDate: -1, createdAt: -1 })
+      .limit(5)
+      .populate('categoryId', 'name icon color type');
+
+    // 4. Daily sum history for last 7 days (to draw chart)
+    const sevenDaysAgo = new Date();
+    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
+    sevenDaysAgo.setHours(0, 0, 0, 0);
+
+    const dailyAgg = await Expense.aggregate([
+      {
+        $match: {
+          userId: userId,
+          transactionDate: { $gte: sevenDaysAgo }
+        }
+      },
+      {
+        $group: {
+          _id: {
+            date: { $dateToString: { format: '%Y-%m-%d', date: '$transactionDate', timezone: 'Asia/Ho_Chi_Minh' } },
+            type: '$type'
+          },
+          total: { $sum: '$amount' }
+        }
+      }
+    ]);
+
+    // Format 7 days list
+    const dailyHistory = [];
+    for (let i = 0; i < 7; i++) {
+      const d = new Date();
+      d.setDate(d.getDate() - 6 + i);
+      const dateStr = d.toLocaleDateString('sv-SE'); // YYYY-MM-DD format
+      dailyHistory.push({
+        date: dateStr,
+        income: 0,
+        expense: 0
+      });
+    }
+
+    dailyAgg.forEach(item => {
+      const day = dailyHistory.find(h => h.date === item._id.date);
+      if (day) {
+        if (item._id.type === 'INCOME') {
+          day.income = item.total;
+        } else if (item._id.type === 'EXPENSE') {
+          day.expense = item.total;
+        }
+      }
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        summary: {
+          totalIncome,
+          totalExpense,
+          balance
+        },
+        recentTransactions,
+        dailyHistory
+      }
+    });
+
+  } catch (error) {
+    console.error('Get expense dashboard error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while loading expense dashboard.',
+      error: error.message
+    });
+  }
+};
+
+// GET /expenses/category-statistics (Category breakdown sums and percentages)
+exports.getCategoryStatistics = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const { type, startDate, endDate } = req.query;
+
+    const now = new Date();
+    const defaultStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const defaultEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+
+    const start = startDate ? new Date(startDate) : defaultStart;
+    const end = endDate ? new Date(endDate) : defaultEnd;
+
+    const typeFilter = type ? type.toUpperCase() : 'EXPENSE';
+    if (!['INCOME', 'EXPENSE'].includes(typeFilter)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Type must be either INCOME or EXPENSE.'
+      });
+    }
+
+    // Aggregate sums by categoryId
+    const stats = await Expense.aggregate([
+      {
+        $match: {
+          userId: userId,
+          type: typeFilter,
+          transactionDate: { $gte: start, $lte: end }
+        }
+      },
+      {
+        $group: {
+          _id: '$categoryId',
+          totalAmount: { $sum: '$amount' }
+        }
+      }
+    ]);
+
+    // Populate category documents inside aggregation output
+    const populatedStats = await Category.populate(stats, {
+      path: '_id',
+      select: 'name color icon type'
+    });
+
+    // Calculate total amount sum
+    let total = 0;
+    populatedStats.forEach(s => {
+      total += s.totalAmount;
+    });
+
+    // Format output
+    const formattedStats = populatedStats.map(s => {
+      const categoryInfo = s._id || {};
+      return {
+        categoryId: categoryInfo._id || null,
+        categoryName: categoryInfo.name || 'Chưa phân loại',
+        color: categoryInfo.color || '#9CA3AF',
+        icon: categoryInfo.icon || '',
+        totalAmount: s.totalAmount,
+        percentage: total > 0 ? parseFloat(((s.totalAmount / total) * 100).toFixed(2)) : 0
+      };
+    }).sort((a, b) => b.totalAmount - a.totalAmount);
+
+    return res.status(200).json({
+      success: true,
+      total,
+      data: formattedStats
+    });
+
+  } catch (error) {
+    console.error('Get category statistics error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while calculating category statistics.',
+      error: error.message
+    });
+  }
+};

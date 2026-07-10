@@ -11,8 +11,8 @@ const checkAndNotifyDeadlines = async () => {
   try {
     console.log('[Scheduler]: Starting automatic deadline checking job...');
     const now = new Date();
-    const twoDaysLater = new Date();
-    twoDaysLater.setDate(now.getDate() + 2);
+    const threeDaysLater = new Date();
+    threeDaysLater.setDate(now.getDate() + 3);
 
     // Fetch all verified users
     const users = await User.find({ isVerified: true });
@@ -34,7 +34,7 @@ const checkAndNotifyDeadlines = async () => {
       tasks.forEach(task => {
         if (task.deadline < now) {
           overdue.push(task);
-        } else if (task.deadline <= twoDaysLater) {
+        } else if (task.deadline <= threeDaysLater) {
           approaching.push(task);
         }
       });
