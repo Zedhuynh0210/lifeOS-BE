@@ -1,0 +1,22 @@
+# Dependency directories
+node_modules/
+
+# Local env files
+.env
+.env.local
+.env.development
+.env.test
+.env.production
+
+# Log files
+logs/
+*.log
+npm-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Local uploads folder (if any local fallback files are uploaded)
+uploads/
+public/uploads/
