@@ -37,15 +37,17 @@ const sendEmail = async ({ to, subject, text, html }) => {
 
       const transporter = nodemailer.createTransport({
         host: resolvedIp,
-        port: 465,
-        secure: true,
+        port: 587,
+        secure: false, // true for port 465, false for port 587 (STARTTLS)
         auth: {
           user: emailUser,
           pass: emailPass,
         },
         tls: {
           servername: 'smtp.gmail.com'
-        }
+        },
+        connectionTimeout: 5000, // Timeout after 5 seconds of connection inactivity
+        greetingTimeout: 5000,   // Timeout after 5 seconds of greeting inactivity
       });
 
       const info = await transporter.sendMail({

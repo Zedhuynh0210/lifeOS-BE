@@ -107,14 +107,12 @@ exports.register = async (req, res) => {
 
     await user.save();
 
-    // Send OTP
-    const emailResult = await sendOtpEmail(email, otp);
+    // Send OTP in background (do not block API response)
+    sendOtpEmail(email, otp).catch(err => console.error('Failed to send OTP email in background:', err));
 
     return res.status(201).json({
       success: true,
-      message: emailResult.loggedToConsole
-        ? 'Registration successful. OTP generated in console (development fallback).'
-        : 'Registration successful. Please check your email for the verification code.'
+      message: 'Registration successful. Please check your email for the verification code.'
     });
 
   } catch (error) {
@@ -169,12 +167,10 @@ exports.verifyEmail = async (req, res) => {
 
     await user.save();
 
-    // Send welcome email notification
-    try {
-      await sendWelcomeEmail(user.email, user.name);
-    } catch (emailError) {
-      console.error('Failed to send welcome email:', emailError);
-    }
+    // Send welcome email notification in background (do not block API response)
+    sendWelcomeEmail(user.email, user.name).catch(emailError => {
+      console.error('Failed to send welcome email in background:', emailError);
+    });
 
     // Generate token
     const token = generateToken(user._id);
@@ -229,14 +225,12 @@ exports.resendOtp = async (req, res) => {
 
     await user.save();
 
-    // Send OTP
-    const emailResult = await sendOtpEmail(email, otp);
+    // Send OTP in background (do not block API response)
+    sendOtpEmail(email, otp).catch(err => console.error('Failed to resend OTP email in background:', err));
 
     return res.status(200).json({
       success: true,
-      message: emailResult.loggedToConsole
-        ? 'OTP resent. Check console (development fallback).'
-        : 'A new verification code has been sent to your email.'
+      message: 'A new verification code has been sent to your email.'
     });
 
   } catch (error) {
@@ -362,14 +356,12 @@ exports.forgotPassword = async (req, res) => {
 
     await user.save();
 
-    // Send reset OTP
-    const emailResult = await sendResetPasswordEmail(email, otp);
+    // Send reset OTP in background (do not block API response)
+    sendResetPasswordEmail(email, otp).catch(err => console.error('Failed to send reset password email in background:', err));
 
     return res.status(200).json({
       success: true,
-      message: emailResult.loggedToConsole
-        ? 'Password reset OTP generated in console (development fallback).'
-        : 'Password reset code has been sent to your email.'
+      message: 'Password reset code has been sent to your email.'
     });
 
   } catch (error) {
