@@ -17,7 +17,7 @@ Hệ thống Backend API cho ứng dụng quản lý cá nhân LifeOS (Personal 
   - Lịch sử tiến trình tuần qua và các lượt kiểm tra gần nhất.
 - **Tự động hóa thông báo lúc 22h**:
   - Cron scheduler quét lúc 22:00 hàng ngày (giờ Việt Nam) tìm các habits chưa hoàn thành.
-  - Gửi thông báo đẩy lên ứng dụng và đồng thời gửi email tóm tắt tiến trình qua **Resend API**.
+  - Gửi thông báo đẩy lên ứng dụng và đồng thời gửi email tóm tắt tiến trình qua **Gmail SMTP (Nodemailer)**.
 - **Cảnh báo mất Streak**:
   - Cron scheduler chạy lúc 00:05 hàng ngày. Nếu phát hiện người dùng bị đứt chuỗi (Streak về 0), hệ thống sẽ gửi email khuyến khích động viên.
 
@@ -29,7 +29,7 @@ Hệ thống Backend API cho ứng dụng quản lý cá nhân LifeOS (Personal 
   - Danh sách nhiệm vụ sắp tới và lịch sử hoàn thành trong tuần.
 - **Tự động nhắc nhở 3 ngày trước deadline**:
   - Cron scheduler quét lúc **8:00 sáng hàng ngày** (giờ Việt Nam) tìm các tasks chưa hoàn thành có hạn chót trong vòng 3 ngày tới.
-  - Tự động gửi thông báo đẩy (Web) lưu trong CSDL và gửi email cảnh báo sớm qua **Resend API**.
+  - Tự động gửi thông báo đẩy (Web) lưu trong CSDL và gửi email cảnh báo sớm qua **Gmail SMTP (Nodemailer)**.
 
 ### 4. Ghi chú (Notes) & Thư mục (NoteFolders)
 - **Quản lý Thư mục (NoteFolders)**:
@@ -78,10 +78,11 @@ Hệ thống Backend API cho ứng dụng quản lý cá nhân LifeOS (Personal 
    PORT=5000
    MONGODB_URI=mongodb://127.0.0.1:27017/lifeos
    JWT_SECRET=your_jwt_secret_key
-   RESEND_API_KEY=re_your_resend_api_key
-   CLOUDINARY_CLOUD_NAME=your_cloud_name
-   CLOUDINARY_API_KEY=your_cloudinary_api_key
-   CLOUDINARY_API_SECRET=your_cloudinary_secret
+    EMAIL_USER=your_gmail@gmail.com
+    EMAIL_PASS=your_gmail_app_password
+    CLOUDINARY_CLOUD_NAME=your_cloud_name
+    CLOUDINARY_API_KEY=your_cloudinary_api_key
+    CLOUDINARY_API_SECRET=your_cloudinary_secret
    ```
 
 4. **Khởi chạy ứng dụng**:

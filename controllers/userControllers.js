@@ -1,7 +1,7 @@
 const User = require('../models/User');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
-const { Resend } = require('resend');
+const { sendEmail } = require('../utils/email');
 const { cloudinary, isCloudinaryConfigured } = require('../config/cloudinary');
 const fs = require('fs');
 const { OAuth2Client } = require('google-auth-library');
@@ -16,21 +16,9 @@ const generateToken = (userId) => {
   );
 };
 
-// Helper to send verification OTP email using Resend
+// Helper to send verification OTP email
 const sendOtpEmail = async (email, otp) => {
-  const apiKey = process.env.RESEND_API_KEY;
-
-  // Check if API key is placeholder or empty
-  const isResendConfigured = apiKey && apiKey !== 'your_resend_api_key_here';
-
-  if (!isResendConfigured) {
-    return { success: true, loggedToConsole: true };
-  }
-
-  const resend = new Resend(apiKey);
-
-  await resend.emails.send({
-    from: 'onboarding@resend.dev', // Default sender domain for testing
+  return await sendEmail({
     to: email,
     subject: 'LifeOS Email Verification Code',
     text: `Your 6-digit email verification code is: ${otp}. It will expire in 10 minutes.`,
@@ -45,25 +33,11 @@ const sendOtpEmail = async (email, otp) => {
       </div>
     `
   });
-
-  return { success: true, loggedToConsole: false };
 };
 
-// Helper to send welcome email using Resend
+// Helper to send welcome email
 const sendWelcomeEmail = async (email, name) => {
-  const apiKey = process.env.RESEND_API_KEY;
-
-  // Check if API key is placeholder or empty
-  const isResendConfigured = apiKey && apiKey !== 'your_resend_api_key_here';
-
-  if (!isResendConfigured) {
-    return { success: true, loggedToConsole: true };
-  }
-
-  const resend = new Resend(apiKey);
-
-  await resend.emails.send({
-    from: 'onboarding@resend.dev',
+  return await sendEmail({
     to: email,
     subject: 'Welcome to LifeOS - Account Verified!',
     text: `Hello ${name}, your LifeOS account has been verified successfully. Welcome aboard!`,
@@ -76,8 +50,6 @@ const sendWelcomeEmail = async (email, name) => {
       </div>
     `
   });
-
-  return { success: true, loggedToConsole: false };
 };
 
 // Register user
@@ -344,21 +316,9 @@ exports.login = async (req, res) => {
   }
 };
 
-// Helper to send forgot password OTP email using Resend
+// Helper to send forgot password OTP email
 const sendResetPasswordEmail = async (email, otp) => {
-  const apiKey = process.env.RESEND_API_KEY;
-
-  // Check if API key is placeholder or empty
-  const isResendConfigured = apiKey && apiKey !== 'your_resend_api_key_here';
-
-  if (!isResendConfigured) {
-    return { success: true, loggedToConsole: true };
-  }
-
-  const resend = new Resend(apiKey);
-
-  await resend.emails.send({
-    from: 'onboarding@resend.dev',
+  return await sendEmail({
     to: email,
     subject: 'LifeOS Password Reset Code',
     text: `Your 6-digit password reset code is: ${otp}. It will expire in 10 minutes.`,
@@ -373,8 +333,6 @@ const sendResetPasswordEmail = async (email, otp) => {
       </div>
     `
   });
-
-  return { success: true, loggedToConsole: false };
 };
 
 // Forgot password
