@@ -78,8 +78,9 @@ Hệ thống Backend API cho ứng dụng quản lý cá nhân LifeOS (Personal 
    PORT=5000
    MONGODB_URI=mongodb://127.0.0.1:27017/lifeos
    JWT_SECRET=your_jwt_secret_key
-   EMAIL_USER=your_gmail@gmail.com
-   EMAIL_PASS=your_gmail_app_password
+   BREVO_API_KEY=your_brevo_api_key
+   BREVO_SENDER_EMAIL=your_brevo_sender_email
+   BREVO_SENDER_NAME=LifeOS
    CLOUDINARY_CLOUD_NAME=your_cloud_name
    CLOUDINARY_API_KEY=your_cloudinary_api_key
    CLOUDINARY_API_SECRET=your_cloudinary_secret

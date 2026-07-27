@@ -1,66 +1,54 @@
-const nodemailer = require('nodemailer');
-const dns = require('dns');
-
 /**
- * Resolves a hostname to its IPv4 address.
- * @param {string} hostname
- * @returns {Promise<string>}
- */
-const resolveHostToIpv4 = (hostname) => {
-  return new Promise((resolve, reject) => {
-    dns.lookup(hostname, { family: 4 }, (err, address) => {
-      if (err) reject(err);
-      else resolve(address);
-    });
-  });
-};
-
-/**
- * Unified email sender helper using Gmail SMTP via Nodemailer.
- * Logs to console if Gmail SMTP is not configured.
+ * Unified email sender helper using Brevo HTTP API (Port 443).
+ * Falls back to console logging if Brevo is not configured in development.
  *
  * @param {Object} options
  * @param {string} options.to - Recipient email address
  * @param {string} options.subject - Email subject line
- * @param {string} options.text - Plain text content
+ * @param {string} options.text - Plain text content (optional)
  * @param {string} options.html - HTML content
  * @returns {Promise<{success: boolean, method: string, loggedToConsole: boolean}>}
  */
 const sendEmail = async ({ to, subject, text, html }) => {
-  const emailUser = process.env.EMAIL_USER;
-  const emailPass = process.env.EMAIL_PASS;
+  const brevoApiKey = process.env.BREVO_API_KEY;
+  const brevoSenderEmail = process.env.BREVO_SENDER_EMAIL;
+  const brevoSenderName = process.env.BREVO_SENDER_NAME || 'LifeOS';
 
-  if (emailUser && emailPass) {
+  if (brevoApiKey && brevoSenderEmail) {
     try {
-      // Resolve host to IPv4 to prevent ENETUNREACH errors on IPv6-unsupported networks (like Render)
-      const resolvedIp = await resolveHostToIpv4('smtp.gmail.com');
-
-      const transporter = nodemailer.createTransport({
-        host: resolvedIp,
-        port: 587,
-        secure: false, // true for port 465, false for port 587 (STARTTLS)
-        auth: {
-          user: emailUser,
-          pass: emailPass,
+      const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'accept': 'application/json',
+          'api-key': brevoApiKey,
+          'content-type': 'application/json'
         },
-        tls: {
-          servername: 'smtp.gmail.com'
-        },
-        connectionTimeout: 5000, // Timeout after 5 seconds of connection inactivity
-        greetingTimeout: 5000,   // Timeout after 5 seconds of greeting inactivity
+        body: JSON.stringify({
+          sender: {
+            name: brevoSenderName,
+            email: brevoSenderEmail
+          },
+          to: [
+            {
+              email: to
+            }
+          ],
+          subject: subject,
+          htmlContent: html,
+          textContent: text || undefined
+        })
       });
 
-      const info = await transporter.sendMail({
-        from: `"LifeOS" <${emailUser}>`,
-        to,
-        subject,
-        text,
-        html,
-      });
-      console.log(`[Email]: Sent via Gmail SMTP to ${to}. MessageId: ${info.messageId}`);
-      return { success: true, method: 'smtp', loggedToConsole: false };
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Brevo API returned status ${response.status}: ${errorText}`);
+      }
+
+      const result = await response.json();
+      console.log(`[Email]: Sent via Brevo API to ${to}. MessageId: ${result.messageId}`);
+      return { success: true, method: 'brevo', loggedToConsole: false };
     } catch (error) {
-      console.error(`[Email]: Gmail SMTP failed to send to ${to}:`, error);
+      console.error(`[Email]: Brevo API failed to send to ${to}:`, error);
       throw error;
     }
   }
