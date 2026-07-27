@@ -1,40 +1,66 @@
-const { Resend } = require('resend');
+const nodemailer = require('nodemailer');
+const dns = require('dns');
 
 /**
- * Unified email sender helper using Resend API (Port 443).
- * Falls back to console logging if Resend is not configured in development.
+ * Resolves a hostname to its IPv4 address.
+ * @param {string} hostname
+ * @returns {Promise<string>}
+ */
+const resolveHostToIpv4 = (hostname) => {
+  return new Promise((resolve, reject) => {
+    dns.lookup(hostname, { family: 4 }, (err, address) => {
+      if (err) reject(err);
+      else resolve(address);
+    });
+  });
+};
+
+/**
+ * Unified email sender helper using Gmail SMTP via Nodemailer.
+ * Logs to console if Gmail SMTP is not configured.
  *
  * @param {Object} options
  * @param {string} options.to - Recipient email address
  * @param {string} options.subject - Email subject line
- * @param {string} options.text - Plain text content (optional)
+ * @param {string} options.text - Plain text content
  * @param {string} options.html - HTML content
  * @returns {Promise<{success: boolean, method: string, loggedToConsole: boolean}>}
  */
 const sendEmail = async ({ to, subject, text, html }) => {
-  const resendApiKey = process.env.RESEND_API_KEY;
-  // If no custom sender is defined, use the default onboarding address provided by Resend
-  const resendSender = process.env.RESEND_SENDER || 'onboarding@resend.dev';
+  const emailUser = process.env.EMAIL_USER;
+  const emailPass = process.env.EMAIL_PASS;
 
-  if (resendApiKey) {
+  if (emailUser && emailPass) {
     try {
-      const resend = new Resend(resendApiKey);
-      const { data, error } = await resend.emails.send({
-        from: `LifeOS <${resendSender}>`,
-        to: [to],
-        subject: subject,
-        html: html,
-        text: text || undefined
+      // Resolve host to IPv4 to prevent ENETUNREACH errors on IPv6-unsupported networks (like Render)
+      const resolvedIp = await resolveHostToIpv4('smtp.gmail.com');
+
+      const transporter = nodemailer.createTransport({
+        host: resolvedIp,
+        port: 587,
+        secure: false, // true for port 465, false for port 587 (STARTTLS)
+        auth: {
+          user: emailUser,
+          pass: emailPass,
+        },
+        tls: {
+          servername: 'smtp.gmail.com'
+        },
+        connectionTimeout: 5000, // Timeout after 5 seconds of connection inactivity
+        greetingTimeout: 5000,   // Timeout after 5 seconds of greeting inactivity
       });
 
-      if (error) {
-        throw error;
-      }
-
-      console.log(`[Email]: Sent via Resend API to ${to}. MessageId: ${data.id}`);
-      return { success: true, method: 'resend', loggedToConsole: false };
+      const info = await transporter.sendMail({
+        from: `"LifeOS" <${emailUser}>`,
+        to,
+        subject,
+        text,
+        html,
+      });
+      console.log(`[Email]: Sent via Gmail SMTP to ${to}. MessageId: ${info.messageId}`);
+      return { success: true, method: 'smtp', loggedToConsole: false };
     } catch (error) {
-      console.error(`[Email]: Resend API failed to send to ${to}:`, error);
+      console.error(`[Email]: Gmail SMTP failed to send to ${to}:`, error);
       throw error;
     }
   }
