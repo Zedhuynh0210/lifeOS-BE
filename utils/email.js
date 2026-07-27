@@ -1,4 +1,19 @@
 const nodemailer = require('nodemailer');
+const dns = require('dns');
+
+/**
+ * Resolves a hostname to its IPv4 address.
+ * @param {string} hostname
+ * @returns {Promise<string>}
+ */
+const resolveHostToIpv4 = (hostname) => {
+  return new Promise((resolve, reject) => {
+    dns.lookup(hostname, { family: 4 }, (err, address) => {
+      if (err) reject(err);
+      else resolve(address);
+    });
+  });
+};
 
 /**
  * Unified email sender helper using Gmail SMTP via Nodemailer.
@@ -16,19 +31,23 @@ const sendEmail = async ({ to, subject, text, html }) => {
   const emailPass = process.env.EMAIL_PASS;
 
   if (emailUser && emailPass) {
-    const transporter = nodemailer.createTransport({
-      host: 'smtp.gmail.com',
-      port: 465,
-      secure: true,
-      auth: {
-        user: emailUser,
-        pass: emailPass,
-      },
-      // Force IPv4 to prevent ENETUNREACH errors on IPv6-unsupported networks (like Render or some ISPs)
-      family: 4
-    });
-
     try {
+      // Resolve host to IPv4 to prevent ENETUNREACH errors on IPv6-unsupported networks (like Render)
+      const resolvedIp = await resolveHostToIpv4('smtp.gmail.com');
+
+      const transporter = nodemailer.createTransport({
+        host: resolvedIp,
+        port: 465,
+        secure: true,
+        auth: {
+          user: emailUser,
+          pass: emailPass,
+        },
+        tls: {
+          servername: 'smtp.gmail.com'
+        }
+      });
+
       const info = await transporter.sendMail({
         from: `"LifeOS" <${emailUser}>`,
         to,
