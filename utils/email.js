@@ -17,11 +17,15 @@ const sendEmail = async ({ to, subject, text, html }) => {
 
   if (emailUser && emailPass) {
     const transporter = nodemailer.createTransport({
-      service: 'gmail',
+      host: 'smtp.gmail.com',
+      port: 465,
+      secure: true,
       auth: {
         user: emailUser,
         pass: emailPass,
       },
+      // Force IPv4 to prevent ENETUNREACH errors on IPv6-unsupported networks (like Render or some ISPs)
+      family: 4
     });
 
     try {
