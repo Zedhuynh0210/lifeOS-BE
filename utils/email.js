@@ -1,6 +1,8 @@
+const { Resend } = require('resend');
+
 /**
- * Unified email sender helper using Brevo HTTP API (Port 443).
- * Falls back to console logging if Brevo is not configured in development.
+ * Unified email sender helper using Resend API (Port 443).
+ * Falls back to console logging if Resend is not configured in development.
  *
  * @param {Object} options
  * @param {string} options.to - Recipient email address
@@ -10,45 +12,29 @@
  * @returns {Promise<{success: boolean, method: string, loggedToConsole: boolean}>}
  */
 const sendEmail = async ({ to, subject, text, html }) => {
-  const brevoApiKey = process.env.BREVO_API_KEY;
-  const brevoSenderEmail = process.env.BREVO_SENDER_EMAIL;
-  const brevoSenderName = process.env.BREVO_SENDER_NAME || 'LifeOS';
+  const resendApiKey = process.env.RESEND_API_KEY;
+  // If no custom sender is defined, use the default onboarding address provided by Resend
+  const resendSender = process.env.RESEND_SENDER || 'onboarding@resend.dev';
 
-  if (brevoApiKey && brevoSenderEmail) {
+  if (resendApiKey) {
     try {
-      const response = await fetch('https://api.brevo.com/v3/smtp/email', {
-        method: 'POST',
-        headers: {
-          'accept': 'application/json',
-          'api-key': brevoApiKey,
-          'content-type': 'application/json'
-        },
-        body: JSON.stringify({
-          sender: {
-            name: brevoSenderName,
-            email: brevoSenderEmail
-          },
-          to: [
-            {
-              email: to
-            }
-          ],
-          subject: subject,
-          htmlContent: html,
-          textContent: text || undefined
-        })
+      const resend = new Resend(resendApiKey);
+      const { data, error } = await resend.emails.send({
+        from: `LifeOS <${resendSender}>`,
+        to: [to],
+        subject: subject,
+        html: html,
+        text: text || undefined
       });
 
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`Brevo API returned status ${response.status}: ${errorText}`);
+      if (error) {
+        throw error;
       }
 
-      const result = await response.json();
-      console.log(`[Email]: Sent via Brevo API to ${to}. MessageId: ${result.messageId}`);
-      return { success: true, method: 'brevo', loggedToConsole: false };
+      console.log(`[Email]: Sent via Resend API to ${to}. MessageId: ${data.id}`);
+      return { success: true, method: 'resend', loggedToConsole: false };
     } catch (error) {
-      console.error(`[Email]: Brevo API failed to send to ${to}:`, error);
+      console.error(`[Email]: Resend API failed to send to ${to}:`, error);
       throw error;
     }
   }
