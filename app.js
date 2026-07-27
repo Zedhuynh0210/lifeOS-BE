@@ -45,8 +45,16 @@ const swaggerOptions = {
     },
     servers: [
       {
+        url: process.env.RENDER_EXTERNAL_URL || `http://localhost:${process.env.PORT || 3000}`,
+        description: 'Current Environment Server',
+      },
+      {
+        url: 'https://lifeos-be-mmx9.onrender.com',
+        description: 'Production Server (Render)',
+      },
+      {
         url: `http://localhost:${process.env.PORT || 3000}`,
-        description: 'Development Server',
+        description: 'Local Development Server',
       },
     ],
   },
