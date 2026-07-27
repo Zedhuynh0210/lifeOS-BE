@@ -4,7 +4,7 @@ const Task = require('../models/Task');
 const Notification = require('../models/Notification');
 const Habit = require('../models/Habit');
 const HabitLog = require('../models/HabitLog');
-const { Resend } = require('resend');
+const { sendEmail } = require('./email');
 
 // Core checking, notification creation, and email sending function
 const checkAndNotifyDeadlines = async () => {
@@ -17,9 +17,6 @@ const checkAndNotifyDeadlines = async () => {
     // Fetch all verified users
     const users = await User.find({ isVerified: true });
     console.log(`[Scheduler]: Found ${users.length} verified users to check.`);
-
-    const apiKey = process.env.RESEND_API_KEY;
-    const isResendConfigured = apiKey && apiKey !== 'your_resend_api_key_here';
 
     for (const user of users) {
       const tasks = await Task.find({
@@ -91,63 +88,57 @@ const checkAndNotifyDeadlines = async () => {
           );
         }
 
-        // 2. Send email notification warning if configured
-        if (isResendConfigured) {
-          console.log(`[Scheduler]: Sending deadline notification email to ${user.email}...`);
+        // 2. Send email notification warning
+        console.log(`[Scheduler]: Sending deadline notification email to ${user.email}...`);
 
-          const overdueHtml = overdue.map(t => `
-            <li style="margin-bottom: 10px; color: #d32f2f;">
-              <strong>${t.title}</strong> - Hạn chót: ${new Date(t.deadline).toLocaleString('vi-VN')}
-              ${t.description ? `<br/><span style="color: #666; font-size: 13px;">${t.description}</span>` : ''}
-            </li>
-          `).join('');
+        const overdueHtml = overdue.map(t => `
+          <li style="margin-bottom: 10px; color: #d32f2f;">
+            <strong>${t.title}</strong> - Hạn chót: ${new Date(t.deadline).toLocaleString('vi-VN')}
+            ${t.description ? `<br/><span style="color: #666; font-size: 13px;">${t.description}</span>` : ''}
+          </li>
+        `).join('');
 
-          const approachingHtml = approaching.map(t => `
-            <li style="margin-bottom: 10px; color: #f57c00;">
-              <strong>${t.title}</strong> - Hạn chót: ${new Date(t.deadline).toLocaleString('vi-VN')}
-              ${t.description ? `<br/><span style="color: #666; font-size: 13px;">${t.description}</span>` : ''}
-            </li>
-          `).join('');
+        const approachingHtml = approaching.map(t => `
+          <li style="margin-bottom: 10px; color: #f57c00;">
+            <strong>${t.title}</strong> - Hạn chót: ${new Date(t.deadline).toLocaleString('vi-VN')}
+            ${t.description ? `<br/><span style="color: #666; font-size: 13px;">${t.description}</span>` : ''}
+          </li>
+        `).join('');
 
-          const htmlContent = `
-            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;">
-              <h2 style="color: #333; text-align: center;">Cảnh báo Deadline Tự Động - LifeOS</h2>
-              <p style="font-size: 16px; color: #555;">Xin chào ${user.name || 'bạn'}, hệ thống ghi nhận một số công việc của bạn đã quá hạn hoặc sắp đến hạn chót:</p>
-              
-              ${hasOverdue ? `
-                <h3 style="color: #d32f2f; border-bottom: 2px solid #d32f2f; padding-bottom: 5px;">⚠️ ĐÃ QUÁ HẠN</h3>
-                <ul style="padding-left: 20px;">
-                  ${overdueHtml}
-                </ul>
-              ` : ''}
+        const htmlContent = `
+          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;">
+            <h2 style="color: #333; text-align: center;">Cảnh báo Deadline Tự Động - LifeOS</h2>
+            <p style="font-size: 16px; color: #555;">Xin chào ${user.name || 'bạn'}, hệ thống ghi nhận một số công việc của bạn đã quá hạn hoặc sắp đến hạn chót:</p>
+            
+            ${hasOverdue ? `
+              <h3 style="color: #d32f2f; border-bottom: 2px solid #d32f2f; padding-bottom: 5px;">⚠️ ĐÃ QUÁ HẠN</h3>
+              <ul style="padding-left: 20px;">
+                ${overdueHtml}
+              </ul>
+            ` : ''}
 
-              ${hasApproaching ? `
-                <h3 style="color: #f57c00; border-bottom: 2px solid #f57c00; padding-bottom: 5px;">⏳ SẮP HẾT HẠN</h3>
-                <ul style="padding-left: 20px;">
-                  ${approachingHtml}
-                </ul>
-              ` : ''}
+            ${hasApproaching ? `
+              <h3 style="color: #f57c00; border-bottom: 2px solid #f57c00; padding-bottom: 5px;">⏳ SẮP HẾT HẠN</h3>
+              <ul style="padding-left: 20px;">
+                ${approachingHtml}
+              </ul>
+            ` : ''}
 
-              <p style="font-size: 14px; color: #777; text-align: center; margin-top: 30px; border-top: 1px solid #eee; padding-top: 15px;">
-                Hãy đăng nhập vào LifeOS Dashboard để cập nhật tiến độ công việc của bạn nhé!
-              </p>
-            </div>
-          `;
+            <p style="font-size: 14px; color: #777; text-align: center; margin-top: 30px; border-top: 1px solid #eee; padding-top: 15px;">
+              Hãy đăng nhập vào LifeOS Dashboard để cập nhật tiến độ công việc của bạn nhé!
+            </p>
+          </div>
+        `;
 
-          const resend = new Resend(apiKey);
-          try {
-            await resend.emails.send({
-              from: 'onboarding@resend.dev',
-              to: user.email,
-              subject: '[LifeOS] Cảnh Báo Quá Hạn & Sắp Hết Hạn Deadline Tự Động',
-              html: htmlContent
-            });
-            console.log(`[Scheduler]: Sent deadline email notification to ${user.email} successfully.`);
-          } catch (sendErr) {
-            console.error(`[Scheduler]: Failed to send email to ${user.email}:`, sendErr);
-          }
-        } else {
-          console.log(`[Scheduler]: Resend is not configured. Email notifications skipped for ${user.email}.`);
+        try {
+          await sendEmail({
+            to: user.email,
+            subject: '[LifeOS] Cảnh Báo Quá Hạn & Sắp Hết Hạn Deadline Tự Động',
+            html: htmlContent
+          });
+          console.log(`[Scheduler]: Sent deadline email notification to ${user.email} successfully.`);
+        } catch (sendErr) {
+          console.error(`[Scheduler]: Failed to send email to ${user.email}:`, sendErr);
         }
       }
     }
@@ -169,9 +160,6 @@ const checkAndNotifyUncompletedHabits = async () => {
 
     const users = await User.find({ isVerified: true });
     console.log(`[Scheduler]: Found ${users.length} verified users for habit check.`);
-
-    const apiKey = process.env.RESEND_API_KEY;
-    const isResendConfigured = apiKey && apiKey !== 'your_resend_api_key_here';
 
     for (const user of users) {
       // Find all active daily habits for this user
@@ -221,7 +209,7 @@ const checkAndNotifyUncompletedHabits = async () => {
       }
 
       // If user has uncompleted habits, send email
-      if (uncompletedHabitsForUser.length > 0 && isResendConfigured) {
+      if (uncompletedHabitsForUser.length > 0) {
         console.log(`[Scheduler]: Sending uncompleted habits email to ${user.email}...`);
 
         const habitsHtml = uncompletedHabitsForUser.map(h => `
@@ -243,10 +231,8 @@ const checkAndNotifyUncompletedHabits = async () => {
           </div>
         `;
 
-        const resend = new Resend(apiKey);
         try {
-          await resend.emails.send({
-            from: 'onboarding@resend.dev',
+          await sendEmail({
             to: user.email,
             subject: '[LifeOS] Nhắc Nhở: Thói Quen Chưa Hoàn Thành Hôm Nay',
             html: htmlContent
@@ -273,9 +259,6 @@ const recalculateAllHabitStreaks = async () => {
     const habits = await Habit.find({ isActive: true });
     console.log(`[Scheduler]: Found ${habits.length} active habits to recalculate.`);
 
-    const apiKey = process.env.RESEND_API_KEY;
-    const isResendConfigured = apiKey && apiKey !== 'your_resend_api_key_here';
-
     for (const habit of habits) {
       try {
         const oldStreak = habit.currentStreak || 0;
@@ -294,40 +277,36 @@ const recalculateAllHabitStreaks = async () => {
           });
           await notification.save();
 
-          // 2. Send email via Resend if configured
-          if (isResendConfigured) {
-            const user = await User.findById(habit.userId);
-            if (user) {
-              console.log(`[Scheduler]: Sending lost streak email to ${user.email} for habit "${habit.name}"...`);
+          // 2. Send email warning
+          const user = await User.findById(habit.userId);
+          if (user) {
+            console.log(`[Scheduler]: Sending lost streak email to ${user.email} for habit "${habit.name}"...`);
 
-              const htmlContent = `
-                <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;">
-                  <h2 style="color: #d32f2f; text-align: center;">Chuỗi Thói Quen Bị Ngắt Quãng - LifeOS</h2>
-                  <p style="font-size: 16px; color: #555;">Xin chào ${user.name || 'bạn'},</p>
-                  <p style="font-size: 15px; color: #333; line-height: 1.6;">
-                    Hệ thống ghi nhận chuỗi hoàn thành của thói quen <strong>"${habit.name}"</strong> của bạn đã bị ngắt quãng (trước đó bạn đã duy trì được chuỗi liên tục <strong>${oldStreak} ngày</strong>).
-                  </p>
-                  <p style="font-size: 15px; color: #555; line-height: 1.6;">
-                    Đừng nản lòng nhé! Việc hình thành thói quen cần sự kiên trì. Hãy bắt đầu lại một chuỗi mới ngay hôm nay để duy trì lối sống lành mạnh!
-                  </p>
-                  <p style="font-size: 14px; color: #777; text-align: center; margin-top: 30px; border-top: 1px solid #eee; padding-top: 15px;">
-                    Hãy đăng nhập vào LifeOS Dashboard để tiếp tục theo dõi thói quen nhé!
-                  </p>
-                </div>
-              `;
+            const htmlContent = `
+              <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;">
+                <h2 style="color: #d32f2f; text-align: center;">Chuỗi Thói Quen Bị Ngắt Quãng - LifeOS</h2>
+                <p style="font-size: 16px; color: #555;">Xin chào ${user.name || 'bạn'},</p>
+                <p style="font-size: 15px; color: #333; line-height: 1.6;">
+                  Hệ thống ghi nhận chuỗi hoàn thành của thói quen <strong>"${habit.name}"</strong> của bạn đã bị ngắt quãng (trước đó bạn đã duy trì được chuỗi liên tục <strong>${oldStreak} ngày</strong>).
+                </p>
+                <p style="font-size: 15px; color: #555; line-height: 1.6;">
+                  Đừng nản lòng nhé! Việc hình thành thói quen cần sự kiên trì. Hãy bắt đầu lại một chuỗi mới ngay hôm nay để duy trì lối sống lành mạnh!
+                </p>
+                <p style="font-size: 14px; color: #777; text-align: center; margin-top: 30px; border-top: 1px solid #eee; padding-top: 15px;">
+                  Hãy đăng nhập vào LifeOS Dashboard để tiếp tục theo dõi thói quen nhé!
+                </p>
+              </div>
+            `;
 
-              const resend = new Resend(apiKey);
-              try {
-                await resend.emails.send({
-                  from: 'onboarding@resend.dev',
-                  to: user.email,
-                  subject: `[LifeOS] Tiếc Quá: Chuỗi Thói Quen "${habit.name}" Đã Bị Ngắt Quãng`,
-                  html: htmlContent
-                });
-                console.log(`[Scheduler]: Sent lost streak email to ${user.email} successfully.`);
-              } catch (sendErr) {
-                console.error(`[Scheduler]: Failed to send lost streak email to ${user.email}:`, sendErr);
-              }
+            try {
+              await sendEmail({
+                to: user.email,
+                subject: `[LifeOS] Tiếc Quá: Chuỗi Thói Quen "${habit.name}" Đã Bị Ngắt Quãng`,
+                html: htmlContent
+              });
+              console.log(`[Scheduler]: Sent lost streak email to ${user.email} successfully.`);
+            } catch (sendErr) {
+              console.error(`[Scheduler]: Failed to send lost streak email to ${user.email}:`, sendErr);
             }
           }
         }
