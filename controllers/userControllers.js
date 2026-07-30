@@ -668,8 +668,8 @@ exports.loginGoogle = async (req, res) => {
 
     const { email, name, sub: googleId, picture } = payload;
 
-    // Find user by email
-    let user = await User.findOne({ email });
+    // Find user by googleId or email
+    let user = await User.findOne({ $or: [{ googleId }, { email }] });
 
     if (user) {
       // If user exists but googleId is not linked, link it
@@ -681,19 +681,21 @@ exports.loginGoogle = async (req, res) => {
         }
         await user.save();
       }
-
-      // Generate JWT token
+      
+      // Generate JWT token for existing user
       const token = generateToken(user._id);
 
       return res.status(200).json({
         success: true,
         message: 'Google login successful.',
+        isVerified: true,
         token
       });
     } else {
-      // Create new unverified user
+      // Generate 6-digit OTP
       const otp = Math.floor(100000 + Math.random() * 900000).toString();
 
+      // Create new user (unverified, requires email verification)
       user = new User({
         name,
         email,
