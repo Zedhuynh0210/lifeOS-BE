@@ -668,8 +668,8 @@ exports.loginGoogle = async (req, res) => {
 
     const { email, name, sub: googleId, picture } = payload;
 
-    // Find user by googleId or email
-    let user = await User.findOne({ $or: [{ googleId }, { email }] });
+    // Find user by email
+    let user = await User.findOne({ email });
 
     if (user) {
       // If user exists but googleId is not linked, link it
@@ -681,26 +681,40 @@ exports.loginGoogle = async (req, res) => {
         }
         await user.save();
       }
+
+      // Generate JWT token
+      const token = generateToken(user._id);
+
+      return res.status(200).json({
+        success: true,
+        message: 'Google login successful.',
+        token
+      });
     } else {
-      // Create new user
+      // Create new unverified user
+      const otp = Math.floor(100000 + Math.random() * 900000).toString();
+
       user = new User({
         name,
         email,
         googleId,
         avatar: picture || '',
-        isVerified: true
+        isVerified: false,
+        otpCode: otp,
+        otpExpiresAt: new Date(Date.now() + 10 * 60 * 1000) // 10 minutes expiry
       });
       await user.save();
+
+      // Send OTP in background (do not block API response)
+      sendOtpEmail(email, otp).catch(err => console.error('Failed to send Google registration OTP email in background:', err));
+
+      return res.status(200).json({
+        success: true,
+        isVerified: false,
+        message: 'Google registration successful. Please check your email for the verification code.',
+        email
+      });
     }
-
-    // Generate JWT token
-    const token = generateToken(user._id);
-
-    return res.status(200).json({
-      success: true,
-      message: 'Google login successful.',
-      token
-    });
 
   } catch (error) {
     console.error('Google login error:', error);
