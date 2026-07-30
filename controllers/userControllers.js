@@ -767,3 +767,23 @@ exports.setPassword = async (req, res) => {
     });
   }
 };
+
+// Log out the current user
+exports.logout = async (req, res) => {
+  try {
+    // In stateless JWT systems, logout is mainly handled by the client deleting the token.
+    // The server simply returns a success response.
+    return res.status(200).json({
+      success: true,
+      message: 'Logged out successfully.'
+    });
+  } catch (error) {
+    console.error('Logout error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error during logout.',
+      error: error.message
+    });
+  }
+};
+

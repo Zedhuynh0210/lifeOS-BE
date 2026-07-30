@@ -642,4 +642,33 @@ router.post('/google-login', userController.loginGoogle);
  */
 router.put('/set-password', authenticateToken, userController.setPassword);
 
+/**
+ * @swagger
+ * /users/logout:
+ *   post:
+ *     summary: Log out the current user (invalidate session client-side)
+ *     tags: [Users]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Logout successful
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Logged out successfully.
+ *       401:
+ *         description: Access denied or invalid token
+ *       500:
+ *         description: Server error
+ */
+router.post('/logout', authenticateToken, userController.logout);
+
 module.exports = router;
