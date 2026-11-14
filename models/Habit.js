@@ -43,6 +43,15 @@ const habitSchema = new mongoose.Schema({
   isActive: {
     type: Boolean,
     default: true
+  },
+  status: {
+    type: String,
+    enum: ['ACTIVE', 'DELETED'],
+    default: 'ACTIVE'
+  },
+  deletedAt: {
+    type: Date,
+    default: null
   }
 }, {
   timestamps: true

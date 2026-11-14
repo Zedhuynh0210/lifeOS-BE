@@ -128,6 +128,13 @@ exports.getHabits = async (req, res) => {
       filter.isActive = req.query.isActive === 'true';
     }
 
+    // Filter by status
+    if (req.query.status) {
+      filter.status = req.query.status.toUpperCase();
+    } else {
+      filter.status = { $ne: 'DELETED' };
+    }
+
     // Filter by frequency
     if (req.query.frequency) {
       const frequencies = req.query.frequency.split(',').map(f => f.trim().toUpperCase());
@@ -228,6 +235,16 @@ exports.updateHabit = async (req, res) => {
       return res.status(404).json({
         success: false,
         message: 'Habit not found.'
+      });
+    }
+
+    if (habit.status === 'DELETED') {
+      if (req.file && fs.existsSync(req.file.path)) {
+        fs.unlinkSync(req.file.path);
+      }
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot update a soft-deleted habit.'
       });
     }
 
@@ -379,8 +396,121 @@ exports.updateHabit = async (req, res) => {
   }
 };
 
-// Delete an existing habit
+// Soft delete an existing habit (or permanent delete if permanent=true)
 exports.deleteHabit = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { permanent } = req.query;
+
+    const habit = await Habit.findOne({ _id: id, userId: req.user._id });
+
+    if (!habit) {
+      return res.status(404).json({
+        success: false,
+        message: 'Habit not found.'
+      });
+    }
+
+    if (permanent === 'true') {
+      if (habit.status !== 'DELETED') {
+        return res.status(400).json({
+          success: false,
+          message: 'Habit must be soft-deleted before permanent deletion.'
+        });
+      }
+
+      const iconPath = habit.icon;
+      await Habit.deleteOne({ _id: id });
+      await HabitLog.deleteMany({ habitId: id });
+
+      if (iconPath && iconPath.startsWith('/uploads/icons/')) {
+        const localPath = path.join(__dirname, '../public', iconPath);
+        if (fs.existsSync(localPath)) {
+          try {
+            fs.unlinkSync(localPath);
+          } catch (err) {
+            console.error('Failed to delete habit icon file:', err);
+          }
+        }
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: 'Habit permanently deleted successfully.'
+      });
+    }
+
+    if (habit.status === 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Habit is already soft-deleted. Use permanent delete endpoint to remove it permanently.'
+      });
+    }
+
+    habit.status = 'DELETED';
+    habit.isActive = false;
+    habit.deletedAt = new Date();
+    await habit.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Habit soft deleted successfully.',
+      data: habit
+    });
+
+  } catch (error) {
+    console.error('Delete habit error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while deleting habit.',
+      error: error.message
+    });
+  }
+};
+
+// Permanently delete a soft-deleted habit
+// Restore a soft-deleted habit
+exports.restoreHabit = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const habit = await Habit.findOne({ _id: id, userId: req.user._id });
+    if (!habit) {
+      return res.status(404).json({
+        success: false,
+        message: 'Habit not found.'
+      });
+    }
+
+    if (habit.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Only soft-deleted habits can be restored.'
+      });
+    }
+
+    habit.status = 'ACTIVE';
+    habit.isActive = true;
+    habit.deletedAt = null;
+    await habit.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Habit restored successfully.',
+      data: habit
+    });
+
+  } catch (error) {
+    console.error('Restore habit error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while restoring habit.',
+      error: error.message
+    });
+  }
+};
+
+exports.permanentDeleteHabit = async (req, res) => {
   try {
     const { id } = req.params;
     const habit = await Habit.findOne({ _id: id, userId: req.user._id });
@@ -392,11 +522,17 @@ exports.deleteHabit = async (req, res) => {
       });
     }
 
+    if (habit.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Habit must be in soft-deleted status before it can be permanently deleted.'
+      });
+    }
+
     const iconPath = habit.icon;
-
     await Habit.deleteOne({ _id: id });
+    await HabitLog.deleteMany({ habitId: id });
 
-    // Delete locally stored icon file if it exists
     if (iconPath && iconPath.startsWith('/uploads/icons/')) {
       const localPath = path.join(__dirname, '../public', iconPath);
       if (fs.existsSync(localPath)) {
@@ -410,15 +546,14 @@ exports.deleteHabit = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: 'Habit deleted successfully.',
-      data: habit
+      message: 'Habit permanently deleted successfully.'
     });
 
   } catch (error) {
-    console.error('Delete habit error:', error);
+    console.error('Permanent delete habit error:', error);
     return res.status(500).json({
       success: false,
-      message: 'Server error while deleting habit.',
+      message: 'Server error while permanently deleting habit.',
       error: error.message
     });
   }
@@ -564,6 +699,13 @@ const handleCheckin = async (req, res, habitId, inputDate) => {
       return res.status(404).json({
         success: false,
         message: 'Habit not found.'
+      });
+    }
+
+    if (habit.status === 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot check in to a deleted habit.'
       });
     }
 
@@ -806,9 +948,9 @@ exports.getHabitsDashboard = async (req, res) => {
   try {
     const userId = req.user._id;
 
-    // 1. Get all active habits
-    const activeHabits = await Habit.find({ userId, isActive: true });
-    const totalHabits = await Habit.countDocuments({ userId });
+    // 1. Get all active habits (excluding soft-deleted)
+    const activeHabits = await Habit.find({ userId, isActive: true, status: { $ne: 'DELETED' } });
+    const totalHabits = await Habit.countDocuments({ userId, status: { $ne: 'DELETED' } });
 
     // 2. Calculate today's daily habits progress
     const now = new Date();

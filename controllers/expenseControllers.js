@@ -38,11 +38,12 @@ exports.createExpense = async (req, res) => {
       });
     }
 
-    // Verify category exists for this user with matching type
+    // Verify category exists for this user with matching type (and not deleted)
     const categoryExists = await Category.findOne({
       _id: categoryId,
       userId: req.user._id,
-      type: normalizedType
+      type: normalizedType,
+      status: { $ne: 'DELETED' }
     });
 
     if (!categoryExists) {
@@ -102,6 +103,13 @@ exports.getExpenses = async (req, res) => {
     // Filter by categoryId
     if (req.query.categoryId) {
       filter.categoryId = req.query.categoryId;
+    }
+
+    // Filter by status
+    if (req.query.status) {
+      filter.status = req.query.status.toUpperCase();
+    } else {
+      filter.status = { $ne: 'DELETED' };
     }
 
     // Filter by note search
@@ -191,6 +199,13 @@ exports.updateExpense = async (req, res) => {
       });
     }
 
+    if (expense.status === 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot update a soft-deleted expense record.'
+      });
+    }
+
     // Validate amount if updated
     if (amount !== undefined) {
       const parsedAmount = Number(amount);
@@ -229,7 +244,8 @@ exports.updateExpense = async (req, res) => {
       const categoryExists = await Category.findOne({
         _id: targetCategoryId,
         userId: req.user._id,
-        type: targetType
+        type: targetType,
+        status: { $ne: 'DELETED' }
       });
 
       if (!categoryExists) {
@@ -267,8 +283,103 @@ exports.updateExpense = async (req, res) => {
   }
 };
 
-// DELETE /expenses/:id (Delete an expense record)
+// DELETE /expenses/:id (Soft delete expense record, or permanent delete if permanent=true)
 exports.deleteExpense = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { permanent } = req.query;
+
+    const expense = await Expense.findOne({ _id: id, userId: req.user._id });
+    if (!expense) {
+      return res.status(404).json({
+        success: false,
+        message: 'Expense record not found.'
+      });
+    }
+
+    if (permanent === 'true') {
+      if (expense.status !== 'DELETED') {
+        return res.status(400).json({
+          success: false,
+          message: 'Expense record must be soft-deleted before permanent deletion.'
+        });
+      }
+      await Expense.deleteOne({ _id: id });
+      return res.status(200).json({
+        success: true,
+        message: 'Expense record permanently deleted successfully.'
+      });
+    }
+
+    if (expense.status === 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Expense record is already soft-deleted. Use permanent delete endpoint to remove it permanently.'
+      });
+    }
+
+    expense.status = 'DELETED';
+    expense.deletedAt = new Date();
+    await expense.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Expense record soft deleted successfully.',
+      data: expense
+    });
+
+  } catch (error) {
+    console.error('Delete expense error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while deleting expense record.',
+      error: error.message
+    });
+  }
+};
+
+// DELETE /expenses/:id/permanent (Permanently delete a soft-deleted expense record)
+// Restore a soft-deleted expense record
+exports.restoreExpense = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const expense = await Expense.findOne({ _id: id, userId: req.user._id });
+    if (!expense) {
+      return res.status(404).json({
+        success: false,
+        message: 'Expense record not found.'
+      });
+    }
+
+    if (expense.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Only soft-deleted expense records can be restored.'
+      });
+    }
+
+    expense.status = 'ACTIVE';
+    expense.deletedAt = null;
+    await expense.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Expense record restored successfully.',
+      data: expense
+    });
+
+  } catch (error) {
+    console.error('Restore expense error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while restoring expense record.',
+      error: error.message
+    });
+  }
+};
+
+exports.permanentDeleteExpense = async (req, res) => {
   try {
     const { id } = req.params;
     const expense = await Expense.findOne({ _id: id, userId: req.user._id });
@@ -279,18 +390,25 @@ exports.deleteExpense = async (req, res) => {
       });
     }
 
+    if (expense.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Expense record must be in soft-deleted status before it can be permanently deleted.'
+      });
+    }
+
     await Expense.deleteOne({ _id: id });
 
     return res.status(200).json({
       success: true,
-      message: 'Expense record deleted successfully.'
+      message: 'Expense record permanently deleted successfully.'
     });
 
   } catch (error) {
-    console.error('Delete expense error:', error);
+    console.error('Permanent delete expense error:', error);
     return res.status(500).json({
       success: false,
-      message: 'Server error while deleting expense record.',
+      message: 'Server error while permanently deleting expense record.',
       error: error.message
     });
   }
@@ -312,6 +430,7 @@ exports.getExpenseDashboard = async (req, res) => {
         $match: {
           userId: userId,
           type: 'INCOME',
+          status: { $ne: 'DELETED' },
           transactionDate: { $gte: startOfMonth, $lte: endOfMonth }
         }
       },
@@ -330,6 +449,7 @@ exports.getExpenseDashboard = async (req, res) => {
         $match: {
           userId: userId,
           type: 'EXPENSE',
+          status: { $ne: 'DELETED' },
           transactionDate: { $gte: startOfMonth, $lte: endOfMonth }
         }
       },
@@ -345,7 +465,7 @@ exports.getExpenseDashboard = async (req, res) => {
     const balance = totalIncome - totalExpense;
 
     // 3. Fetch Recent Transactions
-    const recentTransactions = await Expense.find({ userId })
+    const recentTransactions = await Expense.find({ userId, status: { $ne: 'DELETED' } })
       .sort({ transactionDate: -1, createdAt: -1 })
       .limit(5)
       .populate('categoryId', 'name icon color type');
@@ -359,6 +479,7 @@ exports.getExpenseDashboard = async (req, res) => {
       {
         $match: {
           userId: userId,
+          status: { $ne: 'DELETED' },
           transactionDate: { $gte: sevenDaysAgo }
         }
       },
@@ -447,6 +568,7 @@ exports.getCategoryStatistics = async (req, res) => {
         $match: {
           userId: userId,
           type: typeFilter,
+          status: { $ne: 'DELETED' },
           transactionDate: { $gte: start, $lte: end }
         }
       },

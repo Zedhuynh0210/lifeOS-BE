@@ -14,10 +14,11 @@ exports.createNoteFolder = async (req, res) => {
       });
     }
 
-    // Check if folder name already exists for this user
+    // Check if folder name already exists for this user (among non-deleted folders)
     const existingFolder = await NoteFolder.findOne({
       userId: req.user._id,
-      name: { $regex: new RegExp(`^${name.trim()}$`, 'i') } // case-insensitive check
+      name: { $regex: new RegExp(`^${name.trim()}$`, 'i') }, // case-insensitive check
+      status: { $ne: 'DELETED' }
     });
 
     if (existingFolder) {
@@ -57,7 +58,15 @@ exports.createNoteFolder = async (req, res) => {
 exports.getNoteFolders = async (req, res) => {
   try {
     const userId = req.user._id;
-    const folders = await NoteFolder.find({ userId }).sort({ name: 1 });
+    const filter = { userId };
+
+    if (req.query.status) {
+      filter.status = req.query.status.toUpperCase();
+    } else {
+      filter.status = { $ne: 'DELETED' };
+    }
+
+    const folders = await NoteFolder.find(filter).sort({ name: 1 });
 
     return res.status(200).json({
       success: true,
@@ -115,6 +124,13 @@ exports.updateNoteFolder = async (req, res) => {
       });
     }
 
+    if (folder.status === 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot update a soft-deleted note folder.'
+      });
+    }
+
     // Validate and update name
     if (name !== undefined) {
       if (name.trim() === '') {
@@ -124,11 +140,12 @@ exports.updateNoteFolder = async (req, res) => {
         });
       }
 
-      // Check duplicate folder name (excluding current folder)
+      // Check duplicate folder name (excluding current folder and non-deleted)
       const duplicate = await NoteFolder.findOne({
         _id: { $ne: id },
         userId: req.user._id,
-        name: { $regex: new RegExp(`^${name.trim()}$`, 'i') }
+        name: { $regex: new RegExp(`^${name.trim()}$`, 'i') },
+        status: { $ne: 'DELETED' }
       });
 
       if (duplicate) {
@@ -164,8 +181,68 @@ exports.updateNoteFolder = async (req, res) => {
   }
 };
 
-// DELETE /note-folders/:id (Delete a note folder and set associated notes folderId to null)
+// DELETE /note-folders/:id (Soft delete note folder, or permanent delete if permanent=true)
 exports.deleteNoteFolder = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { permanent } = req.query;
+
+    const folder = await NoteFolder.findOne({ _id: id, userId: req.user._id });
+    if (!folder) {
+      return res.status(404).json({
+        success: false,
+        message: 'NoteFolder not found.'
+      });
+    }
+
+    if (permanent === 'true') {
+      if (folder.status !== 'DELETED') {
+        return res.status(400).json({
+          success: false,
+          message: 'NoteFolder must be soft-deleted before permanent deletion.'
+        });
+      }
+
+      // Safely set folderId to null for all notes that are in this folder
+      await Note.updateMany({ folderId: id, userId: req.user._id }, { folderId: null });
+      await NoteFolder.deleteOne({ _id: id });
+
+      return res.status(200).json({
+        success: true,
+        message: 'NoteFolder permanently deleted successfully and associated notes uncategorized.'
+      });
+    }
+
+    if (folder.status === 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'NoteFolder is already soft-deleted. Use permanent delete endpoint to remove it permanently.'
+      });
+    }
+
+    folder.status = 'DELETED';
+    folder.deletedAt = new Date();
+    await folder.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'NoteFolder soft deleted successfully.',
+      data: folder
+    });
+
+  } catch (error) {
+    console.error('Delete note folder error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while deleting note folder.',
+      error: error.message
+    });
+  }
+};
+
+// DELETE /note-folders/:id/permanent (Permanently delete a soft-deleted note folder)
+// Restore a soft-deleted note folder
+exports.restoreNoteFolder = async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -177,22 +254,66 @@ exports.deleteNoteFolder = async (req, res) => {
       });
     }
 
+    if (folder.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Only soft-deleted note folders can be restored.'
+      });
+    }
+
+    folder.status = 'ACTIVE';
+    folder.deletedAt = null;
+    await folder.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'NoteFolder restored successfully.',
+      data: folder
+    });
+
+  } catch (error) {
+    console.error('Restore note folder error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while restoring note folder.',
+      error: error.message
+    });
+  }
+};
+
+exports.permanentDeleteNoteFolder = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const folder = await NoteFolder.findOne({ _id: id, userId: req.user._id });
+    if (!folder) {
+      return res.status(404).json({
+        success: false,
+        message: 'NoteFolder not found.'
+      });
+    }
+
+    if (folder.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'NoteFolder must be in soft-deleted status before it can be permanently deleted.'
+      });
+    }
+
     // Safely set folderId to null for all notes that are in this folder
     await Note.updateMany({ folderId: id, userId: req.user._id }, { folderId: null });
-
-    // Delete folder
     await NoteFolder.deleteOne({ _id: id });
 
     return res.status(200).json({
       success: true,
-      message: 'NoteFolder deleted successfully and associated notes uncategorized.'
+      message: 'NoteFolder permanently deleted successfully and associated notes uncategorized.'
     });
 
   } catch (error) {
-    console.error('Delete note folder error:', error);
+    console.error('Permanent delete note folder error:', error);
     return res.status(500).json({
       success: false,
-      message: 'Server error while deleting note folder.',
+      message: 'Server error while permanently deleting note folder.',
       error: error.message
     });
   }

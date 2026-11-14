@@ -33,6 +33,15 @@ const expenseSchema = new mongoose.Schema(
       type: Date,
       required: true,
       default: Date.now
+    },
+    status: {
+      type: String,
+      enum: ['ACTIVE', 'DELETED'],
+      default: 'ACTIVE'
+    },
+    deletedAt: {
+      type: Date,
+      default: null
     }
   },
   {

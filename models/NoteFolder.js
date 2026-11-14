@@ -14,6 +14,15 @@ const noteFolderSchema = new mongoose.Schema({
   color: {
     type: String,
     default: '#9CA3AF'
+  },
+  status: {
+    type: String,
+    enum: ['ACTIVE', 'DELETED'],
+    default: 'ACTIVE'
+  },
+  deletedAt: {
+    type: Date,
+    default: null
   }
 }, {
   timestamps: { createdAt: true, updatedAt: false }

@@ -29,6 +29,15 @@ const notificationSchema = new mongoose.Schema({
   isRead: {
     type: Boolean,
     default: false
+  },
+  status: {
+    type: String,
+    enum: ['ACTIVE', 'DELETED'],
+    default: 'ACTIVE'
+  },
+  deletedAt: {
+    type: Date,
+    default: null
   }
 }, {
   timestamps: true

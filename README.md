@@ -55,9 +55,11 @@ Hệ thống Backend API cho ứng dụng quản lý cá nhân LifeOS (Personal 
   - **Finance Dashboard (`GET /expenses/dashboard`)**: Tổng thu nhập, tổng chi tiêu, số dư trong tháng hiện tại; danh sách 5 giao dịch gần nhất; biểu đồ tiến trình thu chi 7 ngày qua.
   - **Thống kê danh mục (`GET /expenses/category-statistics`)**: Nhóm chi tiêu/thu nhập theo danh mục, tính tổng số tiền và tỷ lệ phần trăm phân bổ (`percentage`) phục vụ hiển thị biểu đồ tròn.
 
-### 6. Dòng thời gian Commits & Thông báo
-- **Commits Timeline**: Xem lịch sử commit của dự án hỗ trợ phân trang (Pagination - 10 commits một trang).
-- **Notifications API**: Lấy danh sách thông báo chưa đọc cho biểu tượng thông báo trên Header.
+### 6. Thông báo (Notifications)
+- **Notifications API**:
+  - Lấy danh sách thông báo của người dùng (`GET /notifications`), đánh dấu đã đọc (`PUT /notifications/:id/read`, `PUT /notifications/read-all`).
+  - **Cảnh báo công việc chưa hoàn thành (`GET /notifications/uncompleted-tasks`)**: Lấy danh sách nhiệm vụ (`status != DONE`) hoặc các công việc con (subtasks) chưa hoàn thành, kèm tổng hợp số liệu (tổng uncompleted, overdue, phân trang, flat list subtasks).
+  - **Cảnh báo thói quen chưa hoàn thành (`GET /notifications/uncompleted-habits`)**: Lấy danh sách thói quen hàng ngày chưa được check-in trong ngày.
 
 ---
 
@@ -95,6 +97,16 @@ Hệ thống Backend API cho ứng dụng quản lý cá nhân LifeOS (Personal 
      ```bash
      npm start
      ```
+
+### 7. Cơ Chế Xóa Mềm & Xóa Vĩnh Viễn (Soft Delete & Permanent Delete)
+Toàn bộ các model trong hệ thống (`Task`, `Category`, `Expense`, `Habit`, `Note`, `NoteFolder`, `Notification`) đều hỗ trợ cơ chế xóa mềm và xóa vĩnh viễn chuẩn mực:
+- **Xóa mềm (Soft Delete) qua `DELETE /<resources>/:id`**:
+  - Chuyển `status` sang `'DELETED'` và lưu thời điểm xóa vào `deletedAt`.
+  - Dữ liệu bị xóa mềm sẽ tự động được ẩn khỏi các API danh sách `GET` thông thường, dashboards, thống kê, và scheduler thông báo.
+  - Người dùng có thể xem lại dữ liệu đã xóa mềm bằng cách truyền query `?status=DELETED`.
+- **Xóa vĩnh viễn (Permanent / Hard Delete) qua `DELETE /<resources>/:id/permanent`** (hoặc `DELETE /<resources>/:id?permanent=true`):
+  - Chỉ cho phép xóa vĩnh viễn khi item đã ở trạng thái xóa mềm (`status: 'DELETED'`). Nếu item chưa ở trạng thái xóa mềm, hệ thống sẽ trả về lỗi `400 Bad Request`.
+  - Xóa hoàn toàn bản ghi khỏi MongoDB và tự động thu hồi tài nguyên liên quan (dọn dẹp file ảnh icon/đính kèm trên server, dọn dẹp habit logs, gỡ liên kết note folders).
 
 ---
 

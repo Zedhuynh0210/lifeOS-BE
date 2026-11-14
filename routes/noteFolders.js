@@ -32,6 +32,15 @@ const { authenticateToken } = require('../middleware/auth');
  *         color:
  *           type: string
  *           description: Color code of the folder
+ *         status:
+ *           type: string
+ *           enum: [ACTIVE, DELETED]
+ *           description: Note folder status (DELETED indicates soft-deleted)
+ *         deletedAt:
+ *           type: string
+ *           format: date-time
+ *           description: Timestamp when the folder was soft-deleted
+ *           nullable: true
  *         createdAt:
  *           type: string
  *           format: date-time
@@ -211,7 +220,8 @@ router.put('/:id', authenticateToken, noteFolderController.updateNoteFolder);
  * @swagger
  * /note-folders/{id}:
  *   delete:
- *     summary: Delete a note folder and unassign its notes
+ *     summary: Soft delete a note folder
+ *     description: Marks the note folder as soft-deleted by setting status to DELETED and deletedAt timestamp. Can also permanently delete if ?permanent=true is provided.
  *     tags: [NoteFolders]
  *     security:
  *       - bearerAuth: []
@@ -221,10 +231,16 @@ router.put('/:id', authenticateToken, noteFolderController.updateNoteFolder);
  *         required: true
  *         schema:
  *           type: string
- *         description: The MongoDB ID of the folder to delete
+ *         description: The MongoDB ID of the folder to soft delete
+ *       - in: query
+ *         name: permanent
+ *         required: false
+ *         schema:
+ *           type: boolean
+ *         description: Set to true to permanently delete (folder must be in soft-deleted status first)
  *     responses:
  *       200:
- *         description: Note folder deleted successfully
+ *         description: Note folder soft-deleted (or permanently deleted) successfully
  *         content:
  *           application/json:
  *             schema:
@@ -235,7 +251,11 @@ router.put('/:id', authenticateToken, noteFolderController.updateNoteFolder);
  *                   example: true
  *                 message:
  *                   type: string
- *                   example: NoteFolder deleted successfully and associated notes uncategorized.
+ *                   example: NoteFolder soft deleted successfully.
+ *                 data:
+ *                   $ref: '#/components/schemas/NoteFolder'
+ *       400:
+ *         description: NoteFolder is already soft-deleted or not in soft-deleted status when attempting permanent delete
  *       401:
  *         description: Access denied or invalid token
  *       404:
@@ -244,5 +264,89 @@ router.put('/:id', authenticateToken, noteFolderController.updateNoteFolder);
  *         description: Server error
  */
 router.delete('/:id', authenticateToken, noteFolderController.deleteNoteFolder);
+
+/**
+ * @swagger
+ * /note-folders/{id}/permanent:
+ *   delete:
+ *     summary: Permanently delete a soft-deleted note folder and unassign its notes
+ *     description: Permanently removes a note folder from the database and sets associated notes folderId to null. The folder must already be in soft-deleted (DELETED) status.
+ *     tags: [NoteFolders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: The MongoDB ID of the soft-deleted folder to permanently delete
+ *     responses:
+ *       200:
+ *         description: Note folder permanently deleted successfully and associated notes uncategorized
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: NoteFolder permanently deleted successfully and associated notes uncategorized.
+ *       400:
+ *         description: NoteFolder is not in soft-deleted status
+ *       401:
+ *         description: Access denied or invalid token
+ *       404:
+ *         description: Note folder not found
+ *       500:
+ *         description: Server error
+ */
+router.delete('/:id/permanent', authenticateToken, noteFolderController.permanentDeleteNoteFolder);
+
+/**
+ * @swagger
+ * /note-folders/{id}/restore:
+ *   patch:
+ *     summary: Restore a soft-deleted note folder
+ *     description: Restores a note folder from soft-deleted (DELETED) status back to ACTIVE.
+ *     tags: [NoteFolders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: The MongoDB ID of the soft-deleted note folder to restore
+ *     responses:
+ *       200:
+ *         description: NoteFolder restored successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: NoteFolder restored successfully.
+ *                 data:
+ *                   $ref: '#/components/schemas/NoteFolder'
+ *       400:
+ *         description: NoteFolder is not in soft-deleted status
+ *       401:
+ *         description: Access denied or invalid token
+ *       404:
+ *         description: Note folder not found
+ *       500:
+ *         description: Server error
+ */
+router.patch('/:id/restore', authenticateToken, noteFolderController.restoreNoteFolder);
 
 module.exports = router;

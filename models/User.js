@@ -39,6 +39,15 @@ const userSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  status: {
+    type: String,
+    enum: ['ACTIVE', 'DELETED'],
+    default: 'ACTIVE'
+  },
+  deletedAt: {
+    type: Date,
+    default: null
+  },
   otpCode: {
     type: String,
     default: null

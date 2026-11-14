@@ -1,6 +1,7 @@
 const Notification = require('../models/Notification');
 const Habit = require('../models/Habit');
 const HabitLog = require('../models/HabitLog');
+const Task = require('../models/Task');
 
 // Retrieve all notifications for the authenticated user
 exports.getNotifications = async (req, res) => {
@@ -14,6 +15,13 @@ exports.getNotifications = async (req, res) => {
     // Optional filtering by read status
     if (req.query.isRead !== undefined) {
       filter.isRead = req.query.isRead === 'true';
+    }
+
+    // Filter by status
+    if (req.query.status) {
+      filter.status = req.query.status.toUpperCase();
+    } else {
+      filter.status = { $ne: 'DELETED' };
     }
 
     const total = await Notification.countDocuments(filter);
@@ -115,10 +123,11 @@ exports.getUncompletedHabitsNotifications = async (req, res) => {
     const endOfToday = new Date();
     endOfToday.setHours(23, 59, 59, 999);
 
-    // Find all active daily habits for this user
+    // Find all active daily habits for this user (excluding soft-deleted)
     const dailyHabits = await Habit.find({
       userId: req.user._id,
       isActive: true,
+      status: { $ne: 'DELETED' },
       frequency: 'DAILY'
     });
 
@@ -178,6 +187,384 @@ exports.getUncompletedHabitsNotifications = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while checking uncompleted habits notifications.',
+      error: error.message
+    });
+  }
+};
+
+// Retrieve a list of uncompleted tasks or tasks with uncompleted subtasks
+exports.getUncompletedTasksNotifications = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const now = new Date();
+
+    const type = req.query.type || 'all'; // 'all', 'tasks', 'subtasks'
+
+    // Base query for user (excluding soft-deleted tasks)
+    const query = { userId, status: { $ne: 'DELETED' } };
+
+    if (type === 'tasks') {
+      query.status = { $nin: ['DONE', 'DELETED'] };
+    } else if (type === 'subtasks') {
+      query['subtasks.isCompleted'] = false;
+    } else {
+      // 'all': task is uncompleted OR has uncompleted subtasks
+      query.$or = [
+        { status: { $nin: ['DONE', 'DELETED'] } },
+        { 'subtasks.isCompleted': false }
+      ];
+    }
+
+    // Filter by priority
+    if (req.query.priority) {
+      const priorities = req.query.priority.split(',').map(p => p.trim().toUpperCase());
+      query.priority = { $in: priorities };
+    }
+
+    // Search query in title, description, or subtask title
+    if (req.query.search) {
+      const escaped = req.query.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const searchRegex = new RegExp(escaped, 'i');
+      const searchCondition = [
+        { title: searchRegex },
+        { description: searchRegex },
+        { 'subtasks.title': searchRegex }
+      ];
+      if (query.$or) {
+        query.$and = [
+          { $or: query.$or },
+          { $or: searchCondition }
+        ];
+        delete query.$or;
+      } else {
+        query.$or = searchCondition;
+      }
+    }
+
+    // Overdue filter
+    if (req.query.isOverdue !== undefined) {
+      const isOverdue = req.query.isOverdue === 'true';
+      if (isOverdue) {
+        const overdueCondition = {
+          deadline: { $ne: null, $lt: now },
+          status: { $ne: 'DONE' }
+        };
+        if (query.$and) {
+          query.$and.push(overdueCondition);
+        } else {
+          query.deadline = overdueCondition.deadline;
+          query.status = overdueCondition.status;
+        }
+      } else {
+        const notOverdueCondition = [
+          { deadline: null },
+          { deadline: { $gte: now } },
+          { status: 'DONE' }
+        ];
+        if (query.$and) {
+          query.$and.push({ $or: notOverdueCondition });
+        } else if (query.$or) {
+          query.$and = [
+            { $or: query.$or },
+            { $or: notOverdueCondition }
+          ];
+          delete query.$or;
+        } else {
+          query.$or = notOverdueCondition;
+        }
+      }
+    }
+
+    // Sorting
+    let sortOption = {};
+    if (req.query.sortBy) {
+      const sortOrder = req.query.order && req.query.order.toLowerCase() === 'desc' ? -1 : 1;
+      sortOption[req.query.sortBy] = sortOrder;
+    } else {
+      sortOption = { deadline: 1, createdAt: -1 };
+    }
+
+    // Pagination
+    const page = parseInt(req.query.page, 10) || 1;
+    const limit = req.query.limit !== undefined ? parseInt(req.query.limit, 10) : 20;
+
+    const total = await Task.countDocuments(query);
+
+    let tasksQuery = Task.find(query).sort(sortOption);
+    if (limit > 0) {
+      const skip = (page - 1) * limit;
+      tasksQuery = tasksQuery.skip(skip).limit(limit);
+    }
+
+    const tasks = await tasksQuery;
+
+    // Process tasks and extract pending subtasks
+    const formattedTasks = [];
+    const flatUncompletedSubtasks = [];
+
+    for (const task of tasks) {
+      const allSubtasks = task.subtasks || [];
+      const pendingSubtasks = allSubtasks.filter(s => !s.isCompleted);
+      const completedSubtasks = allSubtasks.filter(s => s.isCompleted);
+      const isTaskOverdue = !!(task.deadline && new Date(task.deadline) < now && task.status !== 'DONE');
+
+      let daysRemaining = null;
+      if (task.deadline) {
+        const diffTime = new Date(task.deadline).getTime() - now.getTime();
+        daysRemaining = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+      }
+
+      // Format individual task
+      formattedTasks.push({
+        _id: task._id,
+        title: task.title,
+        description: task.description,
+        priority: task.priority,
+        status: task.status,
+        isTaskCompleted: task.status === 'DONE',
+        deadline: task.deadline,
+        isOverdue: isTaskOverdue,
+        daysRemaining,
+        tags: task.tags,
+        subtasksCount: allSubtasks.length,
+        uncompletedSubtasksCount: pendingSubtasks.length,
+        completedSubtasksCount: completedSubtasks.length,
+        uncompletedSubtasks: pendingSubtasks.map(s => ({
+          _id: s._id,
+          title: s.title,
+          isCompleted: s.isCompleted
+        })),
+        allSubtasks: allSubtasks
+      });
+
+      // Flatten subtasks for quick display in notification lists
+      for (const sub of pendingSubtasks) {
+        flatUncompletedSubtasks.push({
+          subtaskId: sub._id,
+          title: sub.title,
+          isCompleted: sub.isCompleted,
+          taskId: task._id,
+          taskTitle: task.title,
+          taskPriority: task.priority,
+          taskStatus: task.status,
+          taskDeadline: task.deadline,
+          isOverdue: isTaskOverdue,
+          daysRemaining
+        });
+      }
+    }
+
+    // Global summary counts for this user (excluding DELETED)
+    const [totalUncompletedTasks, totalOverdueTasks, allUserTasksWithSubs] = await Promise.all([
+      Task.countDocuments({ userId, status: { $nin: ['DONE', 'DELETED'] } }),
+      Task.countDocuments({ userId, status: { $nin: ['DONE', 'DELETED'] }, deadline: { $ne: null, $lt: now } }),
+      Task.find({ userId, status: { $ne: 'DELETED' }, 'subtasks.isCompleted': false }).select('subtasks')
+    ]);
+
+    let totalUncompletedSubtasks = 0;
+    allUserTasksWithSubs.forEach(t => {
+      totalUncompletedSubtasks += (t.subtasks || []).filter(s => !s.isCompleted).length;
+    });
+
+    // Optional notification generation in DB
+    const createdNotifications = [];
+    if (req.query.createNotification === 'true') {
+      const startOfToday = new Date();
+      startOfToday.setHours(0, 0, 0, 0);
+      const endOfToday = new Date();
+      endOfToday.setHours(23, 59, 59, 999);
+
+      for (const t of tasks) {
+        if (t.status !== 'DONE' && t.status !== 'DELETED') {
+          const isTaskOverdue = t.deadline && new Date(t.deadline) < now;
+          const type = isTaskOverdue ? 'OVERDUE' : 'GENERAL';
+          const notifTitle = isTaskOverdue ? '⚠️ Cảnh báo: Công việc quá hạn' : '📋 Nhắc nhở: Công việc chưa hoàn thành';
+          const notifMsg = isTaskOverdue
+            ? `Công việc "${t.title}" đã quá hạn vào ngày ${new Date(t.deadline).toLocaleDateString('vi-VN')}.`
+            : `Công việc "${t.title}" vẫn chưa hoàn thành. Hãy chú ý hoàn thành sớm nhé!`;
+
+          const existing = await Notification.findOne({
+            userId,
+            taskId: t._id,
+            createdAt: { $gte: startOfToday, $lte: endOfToday }
+          });
+
+          if (!existing) {
+            const notif = new Notification({
+              userId,
+              taskId: t._id,
+              title: notifTitle,
+              message: notifMsg,
+              type,
+              isRead: false
+            });
+            await notif.save();
+            createdNotifications.push(notif);
+          }
+        }
+      }
+    }
+
+    const responseData = {
+      summary: {
+        totalUncompletedTasks,
+        totalUncompletedSubtasks,
+        totalOverdueTasks,
+        totalTasksWithPendingSubtasks: allUserTasksWithSubs.length
+      },
+      tasks: formattedTasks,
+      uncompletedSubtasks: flatUncompletedSubtasks
+    };
+
+    if (req.query.createNotification === 'true') {
+      responseData.notifications = createdNotifications;
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: responseData,
+      pagination: {
+        total,
+        page,
+        limit: limit > 0 ? limit : total,
+        pages: limit > 0 ? Math.ceil(total / limit) : 1
+      }
+    });
+
+  } catch (error) {
+    console.error('Get uncompleted tasks notifications error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while fetching uncompleted tasks.',
+      error: error.message
+    });
+  }
+};
+
+// DELETE /notifications/:id (Soft delete a notification, or permanent delete if permanent=true)
+exports.deleteNotification = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { permanent } = req.query;
+
+    const notification = await Notification.findOne({ _id: id, userId: req.user._id });
+    if (!notification) {
+      return res.status(404).json({
+        success: false,
+        message: 'Notification not found.'
+      });
+    }
+
+    if (permanent === 'true') {
+      if (notification.status !== 'DELETED') {
+        return res.status(400).json({
+          success: false,
+          message: 'Notification must be soft-deleted before permanent deletion.'
+        });
+      }
+      await Notification.deleteOne({ _id: id });
+      return res.status(200).json({
+        success: true,
+        message: 'Notification permanently deleted successfully.'
+      });
+    }
+
+    if (notification.status === 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Notification is already soft-deleted. Use permanent delete endpoint to remove it permanently.'
+      });
+    }
+
+    notification.status = 'DELETED';
+    notification.deletedAt = new Date();
+    await notification.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Notification soft deleted successfully.',
+      data: notification
+    });
+  } catch (error) {
+    console.error('Delete notification error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while deleting notification.',
+      error: error.message
+    });
+  }
+};
+
+// DELETE /notifications/:id/permanent (Permanently delete a soft-deleted notification)
+// Restore a soft-deleted notification
+exports.restoreNotification = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const notification = await Notification.findOne({ _id: id, userId: req.user._id });
+    if (!notification) {
+      return res.status(404).json({
+        success: false,
+        message: 'Notification not found.'
+      });
+    }
+
+    if (notification.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Only soft-deleted notifications can be restored.'
+      });
+    }
+
+    notification.status = 'ACTIVE';
+    notification.deletedAt = null;
+    await notification.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Notification restored successfully.',
+      data: notification
+    });
+
+  } catch (error) {
+    console.error('Restore notification error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while restoring notification.',
+      error: error.message
+    });
+  }
+};
+
+exports.permanentDeleteNotification = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const notification = await Notification.findOne({ _id: id, userId: req.user._id });
+    if (!notification) {
+      return res.status(404).json({
+        success: false,
+        message: 'Notification not found.'
+      });
+    }
+
+    if (notification.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Notification must be in soft-deleted status before it can be permanently deleted.'
+      });
+    }
+
+    await Notification.deleteOne({ _id: id });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Notification permanently deleted successfully.'
+    });
+  } catch (error) {
+    console.error('Permanent delete notification error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while permanently deleting notification.',
       error: error.message
     });
   }

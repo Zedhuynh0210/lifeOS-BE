@@ -19,7 +19,7 @@ exports.createNote = async (req, res) => {
 
     // Validate folderId if provided
     if (folderId) {
-      const folder = await NoteFolder.findOne({ _id: folderId, userId: req.user._id });
+      const folder = await NoteFolder.findOne({ _id: folderId, userId: req.user._id, status: { $ne: 'DELETED' } });
       if (!folder) {
         return res.status(404).json({
           success: false,
@@ -164,6 +164,13 @@ exports.getNotes = async (req, res) => {
       filter.isArchived = false;
     }
 
+    // Filter by status
+    if (req.query.status) {
+      filter.status = req.query.status.toUpperCase();
+    } else {
+      filter.status = { $ne: 'DELETED' };
+    }
+
     // Filter by tags (comma-separated or single)
     if (req.query.tags) {
       const tagsArray = req.query.tags.split(',').map(t => t.trim());
@@ -250,6 +257,13 @@ exports.updateNote = async (req, res) => {
       });
     }
 
+    if (note.status === 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot update a soft-deleted note.'
+      });
+    }
+
     // Validate title if updated
     if (title !== undefined) {
       if (title.trim() === '') {
@@ -266,7 +280,7 @@ exports.updateNote = async (req, res) => {
       if (folderId === null || folderId === '' || folderId === 'null') {
         note.folderId = null;
       } else {
-        const folder = await NoteFolder.findOne({ _id: folderId, userId: req.user._id });
+        const folder = await NoteFolder.findOne({ _id: folderId, userId: req.user._id, status: { $ne: 'DELETED' } });
         if (!folder) {
           return res.status(404).json({
             success: false,
@@ -300,8 +314,79 @@ exports.updateNote = async (req, res) => {
   }
 };
 
-// DELETE /notes/:id (Delete a note)
+// DELETE /notes/:id (Soft delete note, or permanent delete if permanent=true)
 exports.deleteNote = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { permanent } = req.query;
+
+    const note = await Note.findOne({ _id: id, userId: req.user._id });
+    if (!note) {
+      return res.status(404).json({
+        success: false,
+        message: 'Note not found.'
+      });
+    }
+
+    if (permanent === 'true') {
+      if (note.status !== 'DELETED') {
+        return res.status(400).json({
+          success: false,
+          message: 'Note must be soft-deleted before permanent deletion.'
+        });
+      }
+
+      // Clean up local attachments files if any
+      for (const attachment of note.attachments) {
+        if (attachment.fileUrl && attachment.fileUrl.startsWith('/uploads/')) {
+          const filePath = path.join(__dirname, '../public', attachment.fileUrl);
+          if (fs.existsSync(filePath)) {
+            try {
+              fs.unlinkSync(filePath);
+            } catch (err) {
+              console.error('Failed to delete attachment file:', err);
+            }
+          }
+        }
+      }
+
+      await Note.deleteOne({ _id: id });
+
+      return res.status(200).json({
+        success: true,
+        message: 'Note permanently deleted successfully.'
+      });
+    }
+
+    if (note.status === 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Note is already soft-deleted. Use permanent delete endpoint to remove it permanently.'
+      });
+    }
+
+    note.status = 'DELETED';
+    note.deletedAt = new Date();
+    await note.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Note soft deleted successfully.',
+      data: note
+    });
+
+  } catch (error) {
+    console.error('Delete note error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while deleting note.',
+      error: error.message
+    });
+  }
+};
+
+// DELETE /notes/:id/permanent (Permanently delete a soft-deleted note)
+exports.permanentDeleteNote = async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -313,12 +398,23 @@ exports.deleteNote = async (req, res) => {
       });
     }
 
+    if (note.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Note must be in soft-deleted status before it can be permanently deleted.'
+      });
+    }
+
     // Clean up local attachments files if any
     for (const attachment of note.attachments) {
-      if (attachment.fileUrl.startsWith('/uploads/')) {
+      if (attachment.fileUrl && attachment.fileUrl.startsWith('/uploads/')) {
         const filePath = path.join(__dirname, '../public', attachment.fileUrl);
         if (fs.existsSync(filePath)) {
-          fs.unlinkSync(filePath);
+          try {
+            fs.unlinkSync(filePath);
+          } catch (err) {
+            console.error('Failed to delete attachment file:', err);
+          }
         }
       }
     }
@@ -327,14 +423,54 @@ exports.deleteNote = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: 'Note deleted successfully.'
+      message: 'Note permanently deleted successfully.'
     });
 
   } catch (error) {
-    console.error('Delete note error:', error);
+    console.error('Permanent delete note error:', error);
     return res.status(500).json({
       success: false,
-      message: 'Server error while deleting note.',
+      message: 'Server error while permanently deleting note.',
+      error: error.message
+    });
+  }
+};
+
+// Restore a soft-deleted note
+exports.restoreNote = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const note = await Note.findOne({ _id: id, userId: req.user._id });
+    if (!note) {
+      return res.status(404).json({
+        success: false,
+        message: 'Note not found.'
+      });
+    }
+
+    if (note.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Only soft-deleted notes can be restored.'
+      });
+    }
+
+    note.status = 'ACTIVE';
+    note.deletedAt = null;
+    await note.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Note restored successfully.',
+      data: note
+    });
+
+  } catch (error) {
+    console.error('Restore note error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while restoring note.',
       error: error.message
     });
   }

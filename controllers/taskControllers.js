@@ -127,6 +127,13 @@ exports.updateTask = async (req, res) => {
       });
     }
 
+    if (task.status === 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot update a soft-deleted task. Restore it first.'
+      });
+    }
+
     // Update title if provided
     if (title !== undefined) {
       if (title.trim() === '') {
@@ -252,10 +259,10 @@ exports.updateTaskStatus = async (req, res) => {
     }
 
     const normalizedStatus = status.toUpperCase();
-    if (!['TODO', 'IN_PROGRESS', 'DONE'].includes(normalizedStatus)) {
+    if (!['TODO', 'IN_PROGRESS', 'DONE', 'DELETED'].includes(normalizedStatus)) {
       return res.status(400).json({
         success: false,
-        message: 'Status must be TODO, IN_PROGRESS, or DONE.'
+        message: 'Status must be TODO, IN_PROGRESS, DONE, or DELETED.'
       });
     }
 
@@ -270,11 +277,16 @@ exports.updateTaskStatus = async (req, res) => {
 
     task.status = normalizedStatus;
 
-    // Manage completion timestamp
-    if (normalizedStatus === 'DONE') {
-      task.completedAt = new Date();
-    } else {
+    if (normalizedStatus === 'DELETED') {
+      task.deletedAt = new Date();
       task.completedAt = null;
+    } else {
+      task.deletedAt = null;
+      if (normalizedStatus === 'DONE') {
+        task.completedAt = new Date();
+      } else {
+        task.completedAt = null;
+      }
     }
 
     await task.save();
@@ -298,7 +310,7 @@ exports.updateTaskStatus = async (req, res) => {
 // Get task analytics/dashboard data
 exports.getTaskAnalytics = async (req, res) => {
   try {
-    const tasks = await Task.find({ userId: req.user._id });
+    const tasks = await Task.find({ userId: req.user._id, status: { $ne: 'DELETED' } });
 
     let todoCount = 0;
     let inProgressCount = 0;
@@ -345,6 +357,8 @@ exports.getTasks = async (req, res) => {
     if (req.query.status) {
       const statuses = req.query.status.split(',').map(s => s.trim().toUpperCase());
       filter.status = { $in: statuses };
+    } else {
+      filter.status = { $ne: 'DELETED' };
     }
 
     // Filter by priority
@@ -448,7 +462,7 @@ exports.checkDeadlines = async (req, res) => {
 
     const tasks = await Task.find({
       userId: req.user._id,
-      status: { $ne: 'DONE' },
+      status: { $nin: ['DONE', 'DELETED'] },
       deadline: { $ne: null }
     });
 
@@ -528,12 +542,13 @@ exports.checkDeadlines = async (req, res) => {
   }
 };
 
-// Delete an existing task
+// Soft delete an existing task (or permanent delete if query permanent=true)
 exports.deleteTask = async (req, res) => {
   try {
     const { id } = req.params;
+    const { permanent } = req.query;
 
-    const task = await Task.findOneAndDelete({ _id: id, userId: req.user._id });
+    const task = await Task.findOne({ _id: id, userId: req.user._id });
 
     if (!task) {
       return res.status(404).json({
@@ -542,9 +557,34 @@ exports.deleteTask = async (req, res) => {
       });
     }
 
+    if (permanent === 'true') {
+      if (task.status !== 'DELETED') {
+        return res.status(400).json({
+          success: false,
+          message: 'Task must be soft-deleted before permanent deletion.'
+        });
+      }
+      await Task.deleteOne({ _id: id });
+      return res.status(200).json({
+        success: true,
+        message: 'Task permanently deleted successfully.'
+      });
+    }
+
+    if (task.status === 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Task is already soft-deleted. Use permanent delete endpoint to remove it permanently.'
+      });
+    }
+
+    task.status = 'DELETED';
+    task.deletedAt = new Date();
+    await task.save();
+
     return res.status(200).json({
       success: true,
-      message: 'Task deleted successfully.',
+      message: 'Task soft deleted successfully.',
       data: task
     });
 
@@ -553,6 +593,85 @@ exports.deleteTask = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while deleting task.',
+      error: error.message
+    });
+  }
+};
+
+// Permanently delete a task (only if already soft-deleted)
+exports.permanentDeleteTask = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const task = await Task.findOne({ _id: id, userId: req.user._id });
+
+    if (!task) {
+      return res.status(404).json({
+        success: false,
+        message: 'Task not found.'
+      });
+    }
+
+    if (task.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Task must be in soft-deleted status before it can be permanently deleted.'
+      });
+    }
+
+    await Task.deleteOne({ _id: id });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Task permanently deleted successfully.'
+    });
+
+  } catch (error) {
+    console.error('Permanent delete task error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while permanently deleting task.',
+      error: error.message
+    });
+  }
+};
+
+// Restore a soft-deleted task
+exports.restoreTask = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const task = await Task.findOne({ _id: id, userId: req.user._id });
+
+    if (!task) {
+      return res.status(404).json({
+        success: false,
+        message: 'Task not found.'
+      });
+    }
+
+    if (task.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Only soft-deleted tasks can be restored.'
+      });
+    }
+
+    task.status = 'TODO';
+    task.deletedAt = null;
+    await task.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Task restored successfully.',
+      data: task
+    });
+
+  } catch (error) {
+    console.error('Restore task error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while restoring task.',
       error: error.message
     });
   }
@@ -702,8 +821,8 @@ exports.getTasksDashboard = async (req, res) => {
     const userId = req.user._id;
     const now = new Date();
 
-    // 1. Get all user tasks
-    const tasks = await Task.find({ userId });
+    // 1. Get all user tasks (excluding soft-deleted)
+    const tasks = await Task.find({ userId, status: { $ne: 'DELETED' } });
 
     let todoCount = 0;
     let inProgressCount = 0;
@@ -739,17 +858,17 @@ exports.getTasksDashboard = async (req, res) => {
     const totalTasks = tasks.length;
     const completionRate = totalTasks > 0 ? Math.round((completedCount / totalTasks) * 100) : 0;
 
-    // 2. Fetch 5 upcoming tasks (not DONE, sorted by deadline ascending)
+    // 2. Fetch 5 upcoming tasks (not DONE, not DELETED, sorted by deadline ascending)
     const upcomingTasks = await Task.find({
       userId,
-      status: { $ne: 'DONE' },
+      status: { $nin: ['DONE', 'DELETED'] },
       deadline: { $ne: null }
     })
       .sort({ deadline: 1 })
       .limit(5);
 
-    // 3. Fetch 5 recently updated tasks
-    const recentTasks = await Task.find({ userId })
+    // 3. Fetch 5 recently updated tasks (excluding soft-deleted)
+    const recentTasks = await Task.find({ userId, status: { $ne: 'DELETED' } })
       .sort({ updatedAt: -1 })
       .limit(5);
 

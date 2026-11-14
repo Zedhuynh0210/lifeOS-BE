@@ -48,6 +48,15 @@ const uploadIcon = require('../middleware/uploadIcon');
  *         isActive:
  *           type: boolean
  *           description: Whether the habit tracking is active
+ *         status:
+ *           type: string
+ *           enum: [ACTIVE, DELETED]
+ *           description: Habit status (DELETED indicates soft-deleted)
+ *         deletedAt:
+ *           type: string
+ *           format: date-time
+ *           description: Timestamp when the habit was soft-deleted
+ *           nullable: true
  *         createdAt:
  *           type: string
  *           format: date-time
@@ -449,7 +458,8 @@ router.put('/:id', authenticateToken, (req, res, next) => {
  * @swagger
  * /habits/{id}:
  *   delete:
- *     summary: Delete an existing habit
+ *     summary: Soft delete an existing habit
+ *     description: Marks the habit as soft-deleted by setting status to DELETED, isActive to false, and recording deletedAt. Can also permanently delete if ?permanent=true is provided.
  *     tags: [Habits]
  *     security:
  *       - bearerAuth: []
@@ -459,10 +469,16 @@ router.put('/:id', authenticateToken, (req, res, next) => {
  *         required: true
  *         schema:
  *           type: string
- *         description: The MongoDB ID of the habit to delete
+ *         description: The MongoDB ID of the habit to soft delete
+ *       - in: query
+ *         name: permanent
+ *         required: false
+ *         schema:
+ *           type: boolean
+ *         description: Set to true to permanently delete (habit must be in soft-deleted status first)
  *     responses:
  *       200:
- *         description: Habit deleted successfully
+ *         description: Habit soft-deleted (or permanently deleted) successfully
  *         content:
  *           application/json:
  *             schema:
@@ -473,9 +489,11 @@ router.put('/:id', authenticateToken, (req, res, next) => {
  *                   example: true
  *                 message:
  *                   type: string
- *                   example: Habit deleted successfully.
+ *                   example: Habit soft deleted successfully.
  *                 data:
  *                   $ref: '#/components/schemas/Habit'
+ *       400:
+ *         description: Habit is already soft-deleted or not in soft-deleted status when attempting permanent delete
  *       401:
  *         description: Access denied or invalid token
  *       404:
@@ -484,6 +502,90 @@ router.put('/:id', authenticateToken, (req, res, next) => {
  *         description: Server error
  */
 router.delete('/:id', authenticateToken, habitController.deleteHabit);
+
+/**
+ * @swagger
+ * /habits/{id}/permanent:
+ *   delete:
+ *     summary: Permanently delete a soft-deleted habit
+ *     description: Permanently removes a habit, its icon file, and its check-in logs from the database. The habit must already be in soft-deleted (DELETED) status.
+ *     tags: [Habits]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: The MongoDB ID of the soft-deleted habit to permanently remove
+ *     responses:
+ *       200:
+ *         description: Habit permanently deleted successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Habit permanently deleted successfully.
+ *       400:
+ *         description: Habit is not in soft-deleted status
+ *       401:
+ *         description: Access denied or invalid token
+ *       404:
+ *         description: Habit not found or not owned by user
+ *       500:
+ *         description: Server error
+ */
+router.delete('/:id/permanent', authenticateToken, habitController.permanentDeleteHabit);
+
+/**
+ * @swagger
+ * /habits/{id}/restore:
+ *   patch:
+ *     summary: Restore a soft-deleted habit
+ *     description: Restores a habit from soft-deleted (DELETED) status back to ACTIVE and re-enables it (isActive=true).
+ *     tags: [Habits]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: The MongoDB ID of the soft-deleted habit to restore
+ *     responses:
+ *       200:
+ *         description: Habit restored successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Habit restored successfully.
+ *                 data:
+ *                   $ref: '#/components/schemas/Habit'
+ *       400:
+ *         description: Habit is not in soft-deleted status
+ *       401:
+ *         description: Access denied or invalid token
+ *       404:
+ *         description: Habit not found or not owned by user
+ *       500:
+ *         description: Server error
+ */
+router.patch('/:id/restore', authenticateToken, habitController.restoreHabit);
 
 /**
  * @swagger

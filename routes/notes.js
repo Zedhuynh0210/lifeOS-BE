@@ -56,6 +56,15 @@ const uploadAttachment = require('../middleware/uploadAttachment');
  *           type: boolean
  *         isArchived:
  *           type: boolean
+ *         status:
+ *           type: string
+ *           enum: [ACTIVE, DELETED]
+ *           description: Note status (DELETED indicates soft-deleted)
+ *         deletedAt:
+ *           type: string
+ *           format: date-time
+ *           description: Timestamp when the note was soft-deleted
+ *           nullable: true
  *         createdAt:
  *           type: string
  *           format: date-time
@@ -390,7 +399,8 @@ router.put('/:id', authenticateToken, noteController.updateNote);
  * @swagger
  * /notes/{id}:
  *   delete:
- *     summary: Delete a note by ID
+ *     summary: Soft delete a note by ID
+ *     description: Marks the note as soft-deleted by setting status to DELETED and deletedAt timestamp. Can also permanently delete if ?permanent=true is provided.
  *     tags: [Notes]
  *     security:
  *       - bearerAuth: []
@@ -400,10 +410,16 @@ router.put('/:id', authenticateToken, noteController.updateNote);
  *         required: true
  *         schema:
  *           type: string
- *         description: The MongoDB ID of the note to delete
+ *         description: The MongoDB ID of the note to soft delete
+ *       - in: query
+ *         name: permanent
+ *         required: false
+ *         schema:
+ *           type: boolean
+ *         description: Set to true to permanently delete (note must be in soft-deleted status first)
  *     responses:
  *       200:
- *         description: Note deleted successfully
+ *         description: Note soft-deleted (or permanently deleted) successfully
  *         content:
  *           application/json:
  *             schema:
@@ -414,7 +430,11 @@ router.put('/:id', authenticateToken, noteController.updateNote);
  *                   example: true
  *                 message:
  *                   type: string
- *                   example: Note deleted successfully.
+ *                   example: Note soft deleted successfully.
+ *                 data:
+ *                   $ref: '#/components/schemas/Note'
+ *       400:
+ *         description: Note is already soft-deleted or not in soft-deleted status when attempting permanent delete
  *       401:
  *         description: Access denied or invalid token
  *       404:
@@ -423,6 +443,90 @@ router.put('/:id', authenticateToken, noteController.updateNote);
  *         description: Server error
  */
 router.delete('/:id', authenticateToken, noteController.deleteNote);
+
+/**
+ * @swagger
+ * /notes/{id}/permanent:
+ *   delete:
+ *     summary: Permanently delete a soft-deleted note
+ *     description: Permanently removes a note and its local attachments from the database. The note must already be in soft-deleted (DELETED) status.
+ *     tags: [Notes]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: The MongoDB ID of the soft-deleted note to permanently delete
+ *     responses:
+ *       200:
+ *         description: Note permanently deleted successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Note permanently deleted successfully.
+ *       400:
+ *         description: Note is not in soft-deleted status
+ *       401:
+ *         description: Access denied or invalid token
+ *       404:
+ *         description: Note not found
+ *       500:
+ *         description: Server error
+ */
+router.delete('/:id/permanent', authenticateToken, noteController.permanentDeleteNote);
+
+/**
+ * @swagger
+ * /notes/{id}/restore:
+ *   patch:
+ *     summary: Restore a soft-deleted note
+ *     description: Restores a note from soft-deleted (DELETED) status back to ACTIVE.
+ *     tags: [Notes]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: The MongoDB ID of the soft-deleted note to restore
+ *     responses:
+ *       200:
+ *         description: Note restored successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Note restored successfully.
+ *                 data:
+ *                   $ref: '#/components/schemas/Note'
+ *       400:
+ *         description: Note is not in soft-deleted status
+ *       401:
+ *         description: Access denied or invalid token
+ *       404:
+ *         description: Note not found
+ *       500:
+ *         description: Server error
+ */
+router.patch('/:id/restore', authenticateToken, noteController.restoreNote);
 
 /**
  * @swagger

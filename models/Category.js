@@ -23,6 +23,15 @@ const categorySchema = new mongoose.Schema(
       type: String,
       required: true,
       enum: ['INCOME', 'EXPENSE']
+    },
+    status: {
+      type: String,
+      enum: ['ACTIVE', 'DELETED'],
+      default: 'ACTIVE'
+    },
+    deletedAt: {
+      type: Date,
+      default: null
     }
   },
   {

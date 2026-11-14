@@ -24,11 +24,12 @@ exports.createCategory = async (req, res) => {
 
     const normalizedType = type.toUpperCase();
 
-    // Check duplicate name for the same type
+    // Check duplicate name for the same type (among non-deleted categories)
     const duplicate = await Category.findOne({
       userId: req.user._id,
       name: { $regex: new RegExp(`^${name.trim()}$`, 'i') },
-      type: normalizedType
+      type: normalizedType,
+      status: { $ne: 'DELETED' }
     });
 
     if (duplicate) {
@@ -75,6 +76,12 @@ exports.getCategories = async (req, res) => {
       if (['INCOME', 'EXPENSE'].includes(typeUpper)) {
         filter.type = typeUpper;
       }
+    }
+
+    if (req.query.status) {
+      filter.status = req.query.status.toUpperCase();
+    } else {
+      filter.status = { $ne: 'DELETED' };
     }
 
     const categories = await Category.find(filter).sort({ name: 1 });
@@ -135,6 +142,13 @@ exports.updateCategory = async (req, res) => {
       });
     }
 
+    if (category.status === 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot update a soft-deleted category.'
+      });
+    }
+
     const oldName = category.name;
     const oldType = category.type;
 
@@ -162,12 +176,13 @@ exports.updateCategory = async (req, res) => {
       }
       targetName = name.trim();
 
-      // Check duplicates excluding this one
+      // Check duplicates excluding this one (only among non-deleted categories)
       const duplicate = await Category.findOne({
         _id: { $ne: id },
         userId: req.user._id,
         name: { $regex: new RegExp(`^${targetName}$`, 'i') },
-        type: targetType
+        type: targetType,
+        status: { $ne: 'DELETED' }
       });
 
       if (duplicate) {
@@ -202,8 +217,138 @@ exports.updateCategory = async (req, res) => {
   }
 };
 
-// DELETE /categories/:id (Delete a category)
+// DELETE /categories/:id (Soft delete category, or permanent delete if permanent=true)
 exports.deleteCategory = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { permanent } = req.query;
+
+    const category = await Category.findOne({ _id: id, userId: req.user._id });
+    if (!category) {
+      return res.status(404).json({
+        success: false,
+        message: 'Category not found.'
+      });
+    }
+
+    if (permanent === 'true') {
+      if (category.status !== 'DELETED') {
+        return res.status(400).json({
+          success: false,
+          message: 'Category must be soft-deleted before permanent deletion.'
+        });
+      }
+
+      // Check if category is referenced by any active Expense
+      const expenseCount = await Expense.countDocuments({ categoryId: id, status: { $ne: 'DELETED' } });
+      if (expenseCount > 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Cannot permanently delete category because it is still referenced by active transaction records.'
+        });
+      }
+
+      await Category.deleteOne({ _id: id });
+
+      return res.status(200).json({
+        success: true,
+        message: 'Category permanently deleted successfully.'
+      });
+    }
+
+    if (category.status === 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Category is already soft-deleted. Use permanent delete endpoint to remove it permanently.'
+      });
+    }
+
+    // Check if category is referenced by any active Expense
+    const expenseCount = await Expense.countDocuments({ categoryId: id, status: { $ne: 'DELETED' } });
+    if (expenseCount > 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot delete category because it contains active transaction records.'
+      });
+    }
+
+    category.status = 'DELETED';
+    category.deletedAt = new Date();
+    await category.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Category soft deleted successfully.',
+      data: category
+    });
+
+  } catch (error) {
+    console.error('Delete category error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while deleting category.',
+      error: error.message
+    });
+  }
+};
+
+// DELETE /categories/:id/permanent (Permanently delete a soft-deleted category)
+// Restore a soft-deleted category
+exports.restoreCategory = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const category = await Category.findOne({ _id: id, userId: req.user._id });
+    if (!category) {
+      return res.status(404).json({
+        success: false,
+        message: 'Category not found.'
+      });
+    }
+
+    if (category.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Only soft-deleted categories can be restored.'
+      });
+    }
+
+    // Check for name conflict with an existing active category
+    const duplicate = await Category.findOne({
+      userId: req.user._id,
+      name: { $regex: new RegExp(`^${category.name.trim()}$`, 'i') },
+      type: category.type,
+      status: { $ne: 'DELETED' },
+      _id: { $ne: id }
+    });
+    if (duplicate) {
+      return res.status(409).json({
+        success: false,
+        message: `A category named "${category.name}" already exists for type ${category.type}. Please rename before restoring.`
+      });
+    }
+
+    category.status = 'ACTIVE';
+    category.deletedAt = null;
+    await category.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Category restored successfully.',
+      data: category
+    });
+
+  } catch (error) {
+    console.error('Restore category error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while restoring category.',
+      error: error.message
+    });
+  }
+};
+
+exports.permanentDeleteCategory = async (req, res) => {
   try {
     const { id } = req.params;
     const category = await Category.findOne({ _id: id, userId: req.user._id });
@@ -214,12 +359,19 @@ exports.deleteCategory = async (req, res) => {
       });
     }
 
-    // Check if category is referenced by any Expense
-    const expenseCount = await Expense.countDocuments({ categoryId: id });
+    if (category.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Category must be in soft-deleted status before it can be permanently deleted.'
+      });
+    }
+
+    // Check if category is referenced by any active Expense
+    const expenseCount = await Expense.countDocuments({ categoryId: id, status: { $ne: 'DELETED' } });
     if (expenseCount > 0) {
       return res.status(400).json({
         success: false,
-        message: 'Cannot delete category because it contains transaction records.'
+        message: 'Cannot permanently delete category because it is still referenced by active transaction records.'
       });
     }
 
@@ -227,14 +379,14 @@ exports.deleteCategory = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: 'Category deleted successfully.'
+      message: 'Category permanently deleted successfully.'
     });
 
   } catch (error) {
-    console.error('Delete category error:', error);
+    console.error('Permanent delete category error:', error);
     return res.status(500).json({
       success: false,
-      message: 'Server error while deleting category.',
+      message: 'Server error while permanently deleting category.',
       error: error.message
     });
   }
