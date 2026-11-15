@@ -2,15 +2,23 @@ const Notification = require('../models/Notification');
 const Habit = require('../models/Habit');
 const HabitLog = require('../models/HabitLog');
 const Task = require('../models/Task');
+const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
 
 // Retrieve all notifications for the authenticated user
 exports.getNotifications = async (req, res) => {
   try {
+    const userId = req.user._id;
+    const cacheKey = buildListKey('notifications', userId, req.query);
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
     const page = parseInt(req.query.page, 10) || 1;
     const limit = parseInt(req.query.limit, 10) || 20;
     const skip = (page - 1) * limit;
 
-    const filter = { userId: req.user._id };
+    const filter = { userId };
 
     // Optional filtering by read status
     if (req.query.isRead !== undefined) {
@@ -30,7 +38,7 @@ exports.getNotifications = async (req, res) => {
       .skip(skip)
       .limit(limit);
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: notifications,
       pagination: {
@@ -39,7 +47,10 @@ exports.getNotifications = async (req, res) => {
         limit,
         pages: Math.ceil(total / limit)
       }
-    });
+    };
+    await setCache(cacheKey, responseData, 30);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get notifications error:', error);
@@ -69,6 +80,8 @@ exports.markAsRead = async (req, res) => {
       });
     }
 
+    await clearUserCache('notifications', req.user._id);
+
     return res.status(200).json({
       success: true,
       message: 'Notification marked as read.',
@@ -92,6 +105,8 @@ exports.markAllAsRead = async (req, res) => {
       { userId: req.user._id, isRead: false },
       { isRead: true }
     );
+
+    await clearUserCache('notifications', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -463,6 +478,7 @@ exports.deleteNotification = async (req, res) => {
         });
       }
       await Notification.deleteOne({ _id: id });
+      await clearUserCache('notifications', req.user._id);
       return res.status(200).json({
         success: true,
         message: 'Notification permanently deleted successfully.'
@@ -479,6 +495,7 @@ exports.deleteNotification = async (req, res) => {
     notification.status = 'DELETED';
     notification.deletedAt = new Date();
     await notification.save();
+    await clearUserCache('notifications', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -519,6 +536,7 @@ exports.restoreNotification = async (req, res) => {
     notification.status = 'ACTIVE';
     notification.deletedAt = null;
     await notification.save();
+    await clearUserCache('notifications', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -555,6 +573,7 @@ exports.permanentDeleteNotification = async (req, res) => {
     }
 
     await Notification.deleteOne({ _id: id });
+    await clearUserCache('notifications', req.user._id);
 
     return res.status(200).json({
       success: true,

@@ -1,5 +1,6 @@
 const Expense = require('../models/Expense');
 const Category = require('../models/Category');
+const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
 
 // POST /expenses (Create a new expense or income record)
 exports.createExpense = async (req, res) => {
@@ -65,6 +66,7 @@ exports.createExpense = async (req, res) => {
 
     await expense.save();
     await expense.populate('categoryId', 'name icon color type');
+    await clearUserCache('expenses', req.user._id);
 
     return res.status(201).json({
       success: true,
@@ -86,6 +88,12 @@ exports.createExpense = async (req, res) => {
 exports.getExpenses = async (req, res) => {
   try {
     const userId = req.user._id;
+    const cacheKey = buildListKey('expenses', userId, req.query);
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
     const page = parseInt(req.query.page, 10) || 1;
     const limit = parseInt(req.query.limit, 10) || 20;
     const skip = (page - 1) * limit;
@@ -137,7 +145,7 @@ exports.getExpenses = async (req, res) => {
       .limit(limit)
       .populate('categoryId', 'name icon color type');
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: expenses,
       pagination: {
@@ -146,7 +154,10 @@ exports.getExpenses = async (req, res) => {
         limit,
         pages: Math.ceil(total / limit)
       }
-    });
+    };
+    await setCache(cacheKey, responseData, 60);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get expenses error:', error);
@@ -162,7 +173,14 @@ exports.getExpenses = async (req, res) => {
 exports.getExpenseById = async (req, res) => {
   try {
     const { id } = req.params;
-    const expense = await Expense.findOne({ _id: id, userId: req.user._id }).populate('categoryId', 'name icon color type');
+    const userId = req.user._id;
+    const cacheKey = `expenses:${userId}:item:${id}`;
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
+    const expense = await Expense.findOne({ _id: id, userId }).populate('categoryId', 'name icon color type');
     if (!expense) {
       return res.status(404).json({
         success: false,
@@ -170,10 +188,13 @@ exports.getExpenseById = async (req, res) => {
       });
     }
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: expense
-    });
+    };
+    await setCache(cacheKey, responseData, 60);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get expense by id error:', error);
@@ -266,6 +287,7 @@ exports.updateExpense = async (req, res) => {
 
     await expense.save();
     await expense.populate('categoryId', 'name icon color type');
+    await clearUserCache('expenses', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -305,6 +327,7 @@ exports.deleteExpense = async (req, res) => {
         });
       }
       await Expense.deleteOne({ _id: id });
+      await clearUserCache('expenses', req.user._id);
       return res.status(200).json({
         success: true,
         message: 'Expense record permanently deleted successfully.'
@@ -321,6 +344,7 @@ exports.deleteExpense = async (req, res) => {
     expense.status = 'DELETED';
     expense.deletedAt = new Date();
     await expense.save();
+    await clearUserCache('expenses', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -362,6 +386,7 @@ exports.restoreExpense = async (req, res) => {
     expense.status = 'ACTIVE';
     expense.deletedAt = null;
     await expense.save();
+    await clearUserCache('expenses', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -398,6 +423,7 @@ exports.permanentDeleteExpense = async (req, res) => {
     }
 
     await Expense.deleteOne({ _id: id });
+    await clearUserCache('expenses', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -418,6 +444,11 @@ exports.permanentDeleteExpense = async (req, res) => {
 exports.getExpenseDashboard = async (req, res) => {
   try {
     const userId = req.user._id;
+    const cacheKey = `expenses:${userId}:dashboard`;
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
 
     // Boundaries of current month in local time
     const now = new Date();
@@ -518,7 +549,7 @@ exports.getExpenseDashboard = async (req, res) => {
       }
     });
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: {
         summary: {
@@ -529,7 +560,10 @@ exports.getExpenseDashboard = async (req, res) => {
         recentTransactions,
         dailyHistory
       }
-    });
+    };
+    await setCache(cacheKey, responseData, 120);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get expense dashboard error:', error);
@@ -545,6 +579,12 @@ exports.getExpenseDashboard = async (req, res) => {
 exports.getCategoryStatistics = async (req, res) => {
   try {
     const userId = req.user._id;
+    const cacheKey = `expenses:${userId}:cat-stats:${req.query.type || 'all'}:${req.query.startDate || ''}:${req.query.endDate || ''}`;
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
     const { type, startDate, endDate } = req.query;
 
     const now = new Date();
@@ -605,11 +645,14 @@ exports.getCategoryStatistics = async (req, res) => {
       };
     }).sort((a, b) => b.totalAmount - a.totalAmount);
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       total,
       data: formattedStats
-    });
+    };
+    await setCache(cacheKey, responseData, 120);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get category statistics error:', error);

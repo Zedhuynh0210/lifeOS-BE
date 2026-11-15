@@ -8,6 +8,10 @@ var mongoose = require('mongoose');
 var cors = require('cors');
 var swaggerUi = require('swagger-ui-express');
 var swaggerJsdoc = require('swagger-jsdoc');
+const { initRedis } = require('./utils/cache');
+
+// Initialize Redis cache (non-blocking, fails gracefully if unavailable)
+initRedis();
 
 // Database connection
 const dbUri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/lifeos';

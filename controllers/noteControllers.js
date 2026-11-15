@@ -3,6 +3,7 @@ const path = require('path');
 const Note = require('../models/Note');
 const NoteFolder = require('../models/NoteFolder');
 const { cloudinary, isCloudinaryConfigured } = require('../config/cloudinary');
+const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
 
 // Create a new note
 exports.createNote = async (req, res) => {
@@ -42,6 +43,7 @@ exports.createNote = async (req, res) => {
 
     const note = new Note(noteData);
     await note.save();
+    await clearUserCache('notes', req.user._id);
 
     return res.status(201).json({
       success: true,
@@ -141,6 +143,12 @@ exports.uploadNoteAttachment = async (req, res) => {
 exports.getNotes = async (req, res) => {
   try {
     const userId = req.user._id;
+    const cacheKey = buildListKey('notes', userId, req.query);
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
     const page = parseInt(req.query.page, 10) || 1;
     const limit = parseInt(req.query.limit, 10) || 20;
     const skip = (page - 1) * limit;
@@ -195,7 +203,7 @@ exports.getNotes = async (req, res) => {
       .limit(limit)
       .populate('folderId', 'name color');
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: notes,
       pagination: {
@@ -204,7 +212,10 @@ exports.getNotes = async (req, res) => {
         limit,
         pages: Math.ceil(total / limit)
       }
-    });
+    };
+    await setCache(cacheKey, responseData, 60);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get notes error:', error);
@@ -220,7 +231,14 @@ exports.getNotes = async (req, res) => {
 exports.getNoteById = async (req, res) => {
   try {
     const { id } = req.params;
-    const note = await Note.findOne({ _id: id, userId: req.user._id }).populate('folderId', 'name color');
+    const userId = req.user._id;
+    const cacheKey = `notes:${userId}:item:${id}`;
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
+    const note = await Note.findOne({ _id: id, userId }).populate('folderId', 'name color');
     if (!note) {
       return res.status(404).json({
         success: false,
@@ -228,10 +246,13 @@ exports.getNoteById = async (req, res) => {
       });
     }
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: note
-    });
+    };
+    await setCache(cacheKey, responseData, 60);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get note by id error:', error);
@@ -297,6 +318,7 @@ exports.updateNote = async (req, res) => {
     if (isArchived !== undefined) note.isArchived = !!isArchived;
 
     await note.save();
+    await clearUserCache('notes', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -351,6 +373,7 @@ exports.deleteNote = async (req, res) => {
       }
 
       await Note.deleteOne({ _id: id });
+      await clearUserCache('notes', req.user._id);
 
       return res.status(200).json({
         success: true,
@@ -368,6 +391,7 @@ exports.deleteNote = async (req, res) => {
     note.status = 'DELETED';
     note.deletedAt = new Date();
     await note.save();
+    await clearUserCache('notes', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -420,6 +444,7 @@ exports.permanentDeleteNote = async (req, res) => {
     }
 
     await Note.deleteOne({ _id: id });
+    await clearUserCache('notes', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -459,6 +484,7 @@ exports.restoreNote = async (req, res) => {
     note.status = 'ACTIVE';
     note.deletedAt = null;
     await note.save();
+    await clearUserCache('notes', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -498,6 +524,7 @@ exports.pinNote = async (req, res) => {
     }
 
     await note.save();
+    await clearUserCache('notes', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -537,6 +564,7 @@ exports.archiveNote = async (req, res) => {
     }
 
     await note.save();
+    await clearUserCache('notes', req.user._id);
 
     return res.status(200).json({
       success: true,

@@ -16,6 +16,7 @@
     "express": "~4.16.1",
     "google-auth-library": "^10.7.0",
     "http-errors": "~1.6.3",
+    "ioredis": "^6.0.0",
     "jade": "~1.11.0",
     "jsonwebtoken": "^9.0.3",
     "method-override": "^3.0.0",

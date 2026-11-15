@@ -3,6 +3,7 @@ const HabitLog = require('../models/HabitLog');
 const fs = require('fs');
 const path = require('path');
 const { cloudinary, isCloudinaryConfigured } = require('../config/cloudinary');
+const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
 
 // Create a new habit
 exports.createHabit = async (req, res) => {
@@ -97,6 +98,7 @@ exports.createHabit = async (req, res) => {
 
     const habit = new Habit(habitData);
     await habit.save();
+    await clearUserCache('habits', req.user._id);
 
     return res.status(201).json({
       success: true,
@@ -121,7 +123,14 @@ exports.createHabit = async (req, res) => {
 // Get all habits for the logged in user with optional filters, search, sorting and pagination
 exports.getHabits = async (req, res) => {
   try {
-    const filter = { userId: req.user._id };
+    const userId = req.user._id;
+    const cacheKey = buildListKey('habits', userId, req.query);
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
+    const filter = { userId };
 
     // Filter by isActive
     if (req.query.isActive !== undefined) {
@@ -172,7 +181,7 @@ exports.getHabits = async (req, res) => {
       .skip(skip)
       .limit(limit);
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: habits,
       pagination: {
@@ -181,7 +190,10 @@ exports.getHabits = async (req, res) => {
         limit,
         pages: Math.ceil(total / limit)
       }
-    });
+    };
+    await setCache(cacheKey, responseData, 60);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get habits error:', error);
@@ -197,7 +209,14 @@ exports.getHabits = async (req, res) => {
 exports.getHabitById = async (req, res) => {
   try {
     const { id } = req.params;
-    const habit = await Habit.findOne({ _id: id, userId: req.user._id });
+    const userId = req.user._id;
+    const cacheKey = `habits:${userId}:item:${id}`;
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
+    const habit = await Habit.findOne({ _id: id, userId });
 
     if (!habit) {
       return res.status(404).json({
@@ -206,10 +225,13 @@ exports.getHabitById = async (req, res) => {
       });
     }
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: habit
-    });
+    };
+    await setCache(cacheKey, responseData, 60);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get habit by ID error:', error);
@@ -376,6 +398,7 @@ exports.updateHabit = async (req, res) => {
     }
 
     await habit.save();
+    await clearUserCache('habits', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -422,6 +445,7 @@ exports.deleteHabit = async (req, res) => {
       const iconPath = habit.icon;
       await Habit.deleteOne({ _id: id });
       await HabitLog.deleteMany({ habitId: id });
+      await clearUserCache('habits', req.user._id);
 
       if (iconPath && iconPath.startsWith('/uploads/icons/')) {
         const localPath = path.join(__dirname, '../public', iconPath);
@@ -451,6 +475,7 @@ exports.deleteHabit = async (req, res) => {
     habit.isActive = false;
     habit.deletedAt = new Date();
     await habit.save();
+    await clearUserCache('habits', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -493,6 +518,7 @@ exports.restoreHabit = async (req, res) => {
     habit.isActive = true;
     habit.deletedAt = null;
     await habit.save();
+    await clearUserCache('habits', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -532,6 +558,7 @@ exports.permanentDeleteHabit = async (req, res) => {
     const iconPath = habit.icon;
     await Habit.deleteOne({ _id: id });
     await HabitLog.deleteMany({ habitId: id });
+    await clearUserCache('habits', req.user._id);
 
     if (iconPath && iconPath.startsWith('/uploads/icons/')) {
       const localPath = path.join(__dirname, '../public', iconPath);
@@ -754,6 +781,7 @@ const handleCheckin = async (req, res, habitId, inputDate) => {
 
     // Recalculate streak
     const updatedHabit = await recalculateStreak(habit._id);
+    await clearUserCache('habits', req.user._id);
 
     return res.status(201).json({
       success: true,
@@ -840,7 +868,14 @@ exports.getHabitLogs = async (req, res) => {
 exports.getHabitStatistics = async (req, res) => {
   try {
     const { id } = req.params;
-    const habit = await Habit.findOne({ _id: id, userId: req.user._id });
+    const userId = req.user._id;
+    const cacheKey = `habits:${userId}:stats:${id}`;
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
+    const habit = await Habit.findOne({ _id: id, userId });
     if (!habit) {
       return res.status(404).json({
         success: false,
@@ -914,7 +949,7 @@ exports.getHabitStatistics = async (req, res) => {
       rate = Math.round((completed / total) * 100);
     }
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: {
         habitId: habit._id,
@@ -931,7 +966,10 @@ exports.getHabitStatistics = async (req, res) => {
           rate
         }
       }
-    });
+    };
+    await setCache(cacheKey, responseData, 120);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get habit statistics error:', error);
@@ -947,6 +985,11 @@ exports.getHabitStatistics = async (req, res) => {
 exports.getHabitsDashboard = async (req, res) => {
   try {
     const userId = req.user._id;
+    const cacheKey = `habits:${userId}:dashboard`;
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
 
     // 1. Get all active habits (excluding soft-deleted)
     const activeHabits = await Habit.find({ userId, isActive: true, status: { $ne: 'DELETED' } });
@@ -1031,7 +1074,7 @@ exports.getHabitsDashboard = async (req, res) => {
       .populate('habitId', 'name icon color');
 
     // 6. Return response
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: {
         totalHabitsCount: totalHabits,
@@ -1049,7 +1092,10 @@ exports.getHabitsDashboard = async (req, res) => {
           completedAt: log.completedAt
         }))
       }
-    });
+    };
+    await setCache(cacheKey, responseData, 60);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get habits dashboard error:', error);

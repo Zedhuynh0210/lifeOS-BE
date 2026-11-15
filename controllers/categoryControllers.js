@@ -1,5 +1,6 @@
 const Category = require('../models/Category');
 const Expense = require('../models/Expense');
+const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
 
 // POST /categories (Create a new category)
 exports.createCategory = async (req, res) => {
@@ -48,6 +49,7 @@ exports.createCategory = async (req, res) => {
     });
 
     await category.save();
+    await clearUserCache('categories', req.user._id);
 
     return res.status(201).json({
       success: true,
@@ -69,6 +71,12 @@ exports.createCategory = async (req, res) => {
 exports.getCategories = async (req, res) => {
   try {
     const userId = req.user._id;
+    const cacheKey = buildListKey('categories', userId, req.query);
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
     const filter = { userId };
 
     if (req.query.type) {
@@ -86,10 +94,13 @@ exports.getCategories = async (req, res) => {
 
     const categories = await Category.find(filter).sort({ name: 1 });
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: categories
-    });
+    };
+    await setCache(cacheKey, responseData, 300); // Cache for 5 mins
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get categories error:', error);
@@ -200,6 +211,7 @@ exports.updateCategory = async (req, res) => {
     if (color !== undefined) category.color = color;
 
     await category.save();
+    await clearUserCache('categories', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -249,6 +261,7 @@ exports.deleteCategory = async (req, res) => {
       }
 
       await Category.deleteOne({ _id: id });
+      await clearUserCache('categories', req.user._id);
 
       return res.status(200).json({
         success: true,
@@ -275,6 +288,7 @@ exports.deleteCategory = async (req, res) => {
     category.status = 'DELETED';
     category.deletedAt = new Date();
     await category.save();
+    await clearUserCache('categories', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -331,6 +345,7 @@ exports.restoreCategory = async (req, res) => {
     category.status = 'ACTIVE';
     category.deletedAt = null;
     await category.save();
+    await clearUserCache('categories', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -376,6 +391,7 @@ exports.permanentDeleteCategory = async (req, res) => {
     }
 
     await Category.deleteOne({ _id: id });
+    await clearUserCache('categories', req.user._id);
 
     return res.status(200).json({
       success: true,

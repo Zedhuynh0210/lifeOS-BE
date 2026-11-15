@@ -1,5 +1,6 @@
 const Task = require('../models/Task');
 const Notification = require('../models/Notification');
+const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
 
 // Create a new task
 exports.createTask = async (req, res) => {
@@ -95,6 +96,7 @@ exports.createTask = async (req, res) => {
 
     const task = new Task(taskData);
     await task.save();
+    await clearUserCache('tasks', req.user._id);
 
     return res.status(201).json({
       success: true,
@@ -228,6 +230,7 @@ exports.updateTask = async (req, res) => {
     }
 
     await task.save();
+    await clearUserCache('tasks', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -290,6 +293,7 @@ exports.updateTaskStatus = async (req, res) => {
     }
 
     await task.save();
+    await clearUserCache('tasks', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -310,7 +314,14 @@ exports.updateTaskStatus = async (req, res) => {
 // Get task analytics/dashboard data
 exports.getTaskAnalytics = async (req, res) => {
   try {
-    const tasks = await Task.find({ userId: req.user._id, status: { $ne: 'DELETED' } });
+    const userId = req.user._id;
+    const cacheKey = `tasks:${userId}:analytics`;
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
+    const tasks = await Task.find({ userId, status: { $ne: 'DELETED' } });
 
     let todoCount = 0;
     let inProgressCount = 0;
@@ -326,7 +337,7 @@ exports.getTaskAnalytics = async (req, res) => {
     const completionRate = totalTasks > 0 ? Math.round((completedCount / totalTasks) * 100) : 0;
     const completionRateDisplay = `${completionRate}%`;
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: {
         totalTasks,
@@ -336,7 +347,10 @@ exports.getTaskAnalytics = async (req, res) => {
         completionRate,
         completionRateDisplay
       }
-    });
+    };
+    await setCache(cacheKey, responseData, 60);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get task analytics error:', error);
@@ -351,7 +365,14 @@ exports.getTaskAnalytics = async (req, res) => {
 // Get all tasks for the logged in user with optional filters, search, sorting and pagination
 exports.getTasks = async (req, res) => {
   try {
-    const filter = { userId: req.user._id };
+    const userId = req.user._id;
+    const cacheKey = buildListKey('tasks', userId, req.query);
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
+    const filter = { userId };
 
     // Filter by status
     if (req.query.status) {
@@ -404,7 +425,7 @@ exports.getTasks = async (req, res) => {
       .skip(skip)
       .limit(limit);
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: tasks,
       pagination: {
@@ -413,7 +434,10 @@ exports.getTasks = async (req, res) => {
         limit,
         pages: Math.ceil(total / limit)
       }
-    });
+    };
+    await setCache(cacheKey, responseData, 60);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get tasks error:', error);
@@ -429,7 +453,14 @@ exports.getTasks = async (req, res) => {
 exports.getTaskById = async (req, res) => {
   try {
     const { id } = req.params;
-    const task = await Task.findOne({ _id: id, userId: req.user._id });
+    const userId = req.user._id;
+    const cacheKey = `tasks:${userId}:item:${id}`;
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
+    const task = await Task.findOne({ _id: id, userId });
 
     if (!task) {
       return res.status(404).json({
@@ -438,10 +469,13 @@ exports.getTaskById = async (req, res) => {
       });
     }
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: task
-    });
+    };
+    await setCache(cacheKey, responseData, 60);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get task by ID error:', error);
@@ -565,6 +599,7 @@ exports.deleteTask = async (req, res) => {
         });
       }
       await Task.deleteOne({ _id: id });
+      await clearUserCache('tasks', req.user._id);
       return res.status(200).json({
         success: true,
         message: 'Task permanently deleted successfully.'
@@ -581,6 +616,7 @@ exports.deleteTask = async (req, res) => {
     task.status = 'DELETED';
     task.deletedAt = new Date();
     await task.save();
+    await clearUserCache('tasks', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -620,6 +656,7 @@ exports.permanentDeleteTask = async (req, res) => {
     }
 
     await Task.deleteOne({ _id: id });
+    await clearUserCache('tasks', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -660,6 +697,7 @@ exports.restoreTask = async (req, res) => {
     task.status = 'TODO';
     task.deletedAt = null;
     await task.save();
+    await clearUserCache('tasks', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -704,6 +742,7 @@ exports.addSubtask = async (req, res) => {
     });
 
     await task.save();
+    await clearUserCache('tasks', req.user._id);
 
     const newSubtask = task.subtasks[task.subtasks.length - 1];
 
@@ -760,6 +799,7 @@ exports.updateSubtask = async (req, res) => {
     }
 
     await task.save();
+    await clearUserCache('tasks', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -799,6 +839,7 @@ exports.deleteSubtask = async (req, res) => {
 
     task.subtasks.pull(subtaskId);
     await task.save();
+    await clearUserCache('tasks', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -819,6 +860,12 @@ exports.deleteSubtask = async (req, res) => {
 exports.getTasksDashboard = async (req, res) => {
   try {
     const userId = req.user._id;
+    const cacheKey = `tasks:${userId}:dashboard`;
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
     const now = new Date();
 
     // 1. Get all user tasks (excluding soft-deleted)
@@ -915,7 +962,7 @@ exports.getTasksDashboard = async (req, res) => {
       });
     }
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: {
         totalTasksCount: totalTasks,
@@ -947,7 +994,10 @@ exports.getTasksDashboard = async (req, res) => {
         })),
         weeklyCompletions
       }
-    });
+    };
+    await setCache(cacheKey, responseData, 60);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get tasks dashboard error:', error);

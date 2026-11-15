@@ -1,5 +1,6 @@
 const NoteFolder = require('../models/NoteFolder');
 const Note = require('../models/Note');
+const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
 
 // Create a new note folder
 exports.createNoteFolder = async (req, res) => {
@@ -37,6 +38,7 @@ exports.createNoteFolder = async (req, res) => {
 
     const folder = new NoteFolder(folderData);
     await folder.save();
+    await clearUserCache('note-folders', req.user._id);
 
     return res.status(201).json({
       success: true,
@@ -58,6 +60,12 @@ exports.createNoteFolder = async (req, res) => {
 exports.getNoteFolders = async (req, res) => {
   try {
     const userId = req.user._id;
+    const cacheKey = buildListKey('note-folders', userId, req.query);
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
     const filter = { userId };
 
     if (req.query.status) {
@@ -68,10 +76,13 @@ exports.getNoteFolders = async (req, res) => {
 
     const folders = await NoteFolder.find(filter).sort({ name: 1 });
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: folders
-    });
+    };
+    await setCache(cacheKey, responseData, 120);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get note folders error:', error);
@@ -87,7 +98,14 @@ exports.getNoteFolders = async (req, res) => {
 exports.getNoteFolderById = async (req, res) => {
   try {
     const { id } = req.params;
-    const folder = await NoteFolder.findOne({ _id: id, userId: req.user._id });
+    const userId = req.user._id;
+    const cacheKey = `note-folders:${userId}:item:${id}`;
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
+    const folder = await NoteFolder.findOne({ _id: id, userId });
     if (!folder) {
       return res.status(404).json({
         success: false,
@@ -95,10 +113,13 @@ exports.getNoteFolderById = async (req, res) => {
       });
     }
 
-    return res.status(200).json({
+    const responseData = {
       success: true,
       data: folder
-    });
+    };
+    await setCache(cacheKey, responseData, 120);
+
+    return res.status(200).json(responseData);
 
   } catch (error) {
     console.error('Get note folder by id error:', error);
@@ -164,6 +185,7 @@ exports.updateNoteFolder = async (req, res) => {
     }
 
     await folder.save();
+    await clearUserCache('note-folders', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -206,6 +228,8 @@ exports.deleteNoteFolder = async (req, res) => {
       // Safely set folderId to null for all notes that are in this folder
       await Note.updateMany({ folderId: id, userId: req.user._id }, { folderId: null });
       await NoteFolder.deleteOne({ _id: id });
+      await clearUserCache('note-folders', req.user._id);
+      await clearUserCache('notes', req.user._id);
 
       return res.status(200).json({
         success: true,
@@ -223,6 +247,7 @@ exports.deleteNoteFolder = async (req, res) => {
     folder.status = 'DELETED';
     folder.deletedAt = new Date();
     await folder.save();
+    await clearUserCache('note-folders', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -264,6 +289,7 @@ exports.restoreNoteFolder = async (req, res) => {
     folder.status = 'ACTIVE';
     folder.deletedAt = null;
     await folder.save();
+    await clearUserCache('note-folders', req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -303,6 +329,8 @@ exports.permanentDeleteNoteFolder = async (req, res) => {
     // Safely set folderId to null for all notes that are in this folder
     await Note.updateMany({ folderId: id, userId: req.user._id }, { folderId: null });
     await NoteFolder.deleteOne({ _id: id });
+    await clearUserCache('note-folders', req.user._id);
+    await clearUserCache('notes', req.user._id);
 
     return res.status(200).json({
       success: true,
