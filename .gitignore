@@ -20,3 +20,7 @@ Thumbs.db
 # Local uploads folder (if any local fallback files are uploaded)
 uploads/
 public/uploads/
+
+app.js
+package-lock.json
+package.json
