@@ -488,9 +488,31 @@ exports.updateProfile = async (req, res) => {
       user.age = age;
     }
 
-    // Update phone if provided
+    // Update phone if provided (with duplicate check)
     if (phone !== undefined) {
-      user.phone = phone;
+      const trimmedPhone = phone !== null ? String(phone).trim() : '';
+
+      if (trimmedPhone === '') {
+        user.phone = null;
+      } else {
+        const existingPhoneUser = await User.findOne({
+          phone: trimmedPhone,
+          _id: { $ne: req.user._id },
+          status: { $ne: 'DELETED' }
+        });
+
+        if (existingPhoneUser) {
+          if (req.file && fs.existsSync(req.file.path)) {
+            fs.unlinkSync(req.file.path);
+          }
+          return res.status(409).json({
+            success: false,
+            message: 'Phone number is already in use by another account.'
+          });
+        }
+
+        user.phone = trimmedPhone;
+      }
     }
 
     // Update settings if provided (handle JSON parsing if sent as form-data)

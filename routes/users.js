@@ -476,6 +476,8 @@ router.get('/profile', authenticateToken, userController.getProfile);
  *         description: Invalid input parameters or file upload constraints exceeded
  *       401:
  *         description: Access denied or invalid token
+ *       409:
+ *         description: Phone number is already in use by another account
  *       500:
  *         description: Server error
  */
