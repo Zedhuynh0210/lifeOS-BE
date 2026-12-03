@@ -456,11 +456,10 @@ exports.getUncompletedTasksNotifications = async (req, res) => {
   }
 };
 
-// DELETE /notifications/:id (Soft delete a notification, or permanent delete if permanent=true)
+// DELETE /notifications/:id (Soft delete a notification)
 exports.deleteNotification = async (req, res) => {
   try {
     const { id } = req.params;
-    const { permanent } = req.query;
 
     const notification = await Notification.findOne({ _id: id, userId: req.user._id });
     if (!notification) {
@@ -470,25 +469,10 @@ exports.deleteNotification = async (req, res) => {
       });
     }
 
-    if (permanent === 'true') {
-      if (notification.status !== 'DELETED') {
-        return res.status(400).json({
-          success: false,
-          message: 'Notification must be soft-deleted before permanent deletion.'
-        });
-      }
-      await Notification.deleteOne({ _id: id });
-      await clearUserCache('notifications', req.user._id);
-      return res.status(200).json({
-        success: true,
-        message: 'Notification permanently deleted successfully.'
-      });
-    }
-
     if (notification.status === 'DELETED') {
       return res.status(400).json({
         success: false,
-        message: 'Notification is already soft-deleted. Use permanent delete endpoint to remove it permanently.'
+        message: 'Notification is already soft-deleted.'
       });
     }
 
@@ -512,7 +496,6 @@ exports.deleteNotification = async (req, res) => {
   }
 };
 
-// DELETE /notifications/:id/permanent (Permanently delete a soft-deleted notification)
 // Restore a soft-deleted notification
 exports.restoreNotification = async (req, res) => {
   try {
@@ -549,41 +532,6 @@ exports.restoreNotification = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while restoring notification.',
-      error: error.message
-    });
-  }
-};
-
-exports.permanentDeleteNotification = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const notification = await Notification.findOne({ _id: id, userId: req.user._id });
-    if (!notification) {
-      return res.status(404).json({
-        success: false,
-        message: 'Notification not found.'
-      });
-    }
-
-    if (notification.status !== 'DELETED') {
-      return res.status(400).json({
-        success: false,
-        message: 'Notification must be in soft-deleted status before it can be permanently deleted.'
-      });
-    }
-
-    await Notification.deleteOne({ _id: id });
-    await clearUserCache('notifications', req.user._id);
-
-    return res.status(200).json({
-      success: true,
-      message: 'Notification permanently deleted successfully.'
-    });
-  } catch (error) {
-    console.error('Permanent delete notification error:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Server error while permanently deleting notification.',
       error: error.message
     });
   }

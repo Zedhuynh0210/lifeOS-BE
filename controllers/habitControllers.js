@@ -419,11 +419,10 @@ exports.updateHabit = async (req, res) => {
   }
 };
 
-// Soft delete an existing habit (or permanent delete if permanent=true)
+// Soft delete an existing habit
 exports.deleteHabit = async (req, res) => {
   try {
     const { id } = req.params;
-    const { permanent } = req.query;
 
     const habit = await Habit.findOne({ _id: id, userId: req.user._id });
 
@@ -434,40 +433,10 @@ exports.deleteHabit = async (req, res) => {
       });
     }
 
-    if (permanent === 'true') {
-      if (habit.status !== 'DELETED') {
-        return res.status(400).json({
-          success: false,
-          message: 'Habit must be soft-deleted before permanent deletion.'
-        });
-      }
-
-      const iconPath = habit.icon;
-      await Habit.deleteOne({ _id: id });
-      await HabitLog.deleteMany({ habitId: id });
-      await clearUserCache('habits', req.user._id);
-
-      if (iconPath && iconPath.startsWith('/uploads/icons/')) {
-        const localPath = path.join(__dirname, '../public', iconPath);
-        if (fs.existsSync(localPath)) {
-          try {
-            fs.unlinkSync(localPath);
-          } catch (err) {
-            console.error('Failed to delete habit icon file:', err);
-          }
-        }
-      }
-
-      return res.status(200).json({
-        success: true,
-        message: 'Habit permanently deleted successfully.'
-      });
-    }
-
     if (habit.status === 'DELETED') {
       return res.status(400).json({
         success: false,
-        message: 'Habit is already soft-deleted. Use permanent delete endpoint to remove it permanently.'
+        message: 'Habit is already soft-deleted.'
       });
     }
 
@@ -493,7 +462,6 @@ exports.deleteHabit = async (req, res) => {
   }
 };
 
-// Permanently delete a soft-deleted habit
 // Restore a soft-deleted habit
 exports.restoreHabit = async (req, res) => {
   try {
@@ -531,56 +499,6 @@ exports.restoreHabit = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while restoring habit.',
-      error: error.message
-    });
-  }
-};
-
-exports.permanentDeleteHabit = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const habit = await Habit.findOne({ _id: id, userId: req.user._id });
-
-    if (!habit) {
-      return res.status(404).json({
-        success: false,
-        message: 'Habit not found.'
-      });
-    }
-
-    if (habit.status !== 'DELETED') {
-      return res.status(400).json({
-        success: false,
-        message: 'Habit must be in soft-deleted status before it can be permanently deleted.'
-      });
-    }
-
-    const iconPath = habit.icon;
-    await Habit.deleteOne({ _id: id });
-    await HabitLog.deleteMany({ habitId: id });
-    await clearUserCache('habits', req.user._id);
-
-    if (iconPath && iconPath.startsWith('/uploads/icons/')) {
-      const localPath = path.join(__dirname, '../public', iconPath);
-      if (fs.existsSync(localPath)) {
-        try {
-          fs.unlinkSync(localPath);
-        } catch (err) {
-          console.error('Failed to delete habit icon file:', err);
-        }
-      }
-    }
-
-    return res.status(200).json({
-      success: true,
-      message: 'Habit permanently deleted successfully.'
-    });
-
-  } catch (error) {
-    console.error('Permanent delete habit error:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Server error while permanently deleting habit.',
       error: error.message
     });
   }

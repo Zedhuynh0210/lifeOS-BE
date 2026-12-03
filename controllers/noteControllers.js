@@ -336,11 +336,10 @@ exports.updateNote = async (req, res) => {
   }
 };
 
-// DELETE /notes/:id (Soft delete note, or permanent delete if permanent=true)
+// DELETE /notes/:id (Soft delete note)
 exports.deleteNote = async (req, res) => {
   try {
     const { id } = req.params;
-    const { permanent } = req.query;
 
     const note = await Note.findOne({ _id: id, userId: req.user._id });
     if (!note) {
@@ -350,41 +349,10 @@ exports.deleteNote = async (req, res) => {
       });
     }
 
-    if (permanent === 'true') {
-      if (note.status !== 'DELETED') {
-        return res.status(400).json({
-          success: false,
-          message: 'Note must be soft-deleted before permanent deletion.'
-        });
-      }
-
-      // Clean up local attachments files if any
-      for (const attachment of note.attachments) {
-        if (attachment.fileUrl && attachment.fileUrl.startsWith('/uploads/')) {
-          const filePath = path.join(__dirname, '../public', attachment.fileUrl);
-          if (fs.existsSync(filePath)) {
-            try {
-              fs.unlinkSync(filePath);
-            } catch (err) {
-              console.error('Failed to delete attachment file:', err);
-            }
-          }
-        }
-      }
-
-      await Note.deleteOne({ _id: id });
-      await clearUserCache('notes', req.user._id);
-
-      return res.status(200).json({
-        success: true,
-        message: 'Note permanently deleted successfully.'
-      });
-    }
-
     if (note.status === 'DELETED') {
       return res.status(400).json({
         success: false,
-        message: 'Note is already soft-deleted. Use permanent delete endpoint to remove it permanently.'
+        message: 'Note is already soft-deleted.'
       });
     }
 
@@ -404,58 +372,6 @@ exports.deleteNote = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while deleting note.',
-      error: error.message
-    });
-  }
-};
-
-// DELETE /notes/:id/permanent (Permanently delete a soft-deleted note)
-exports.permanentDeleteNote = async (req, res) => {
-  try {
-    const { id } = req.params;
-
-    const note = await Note.findOne({ _id: id, userId: req.user._id });
-    if (!note) {
-      return res.status(404).json({
-        success: false,
-        message: 'Note not found.'
-      });
-    }
-
-    if (note.status !== 'DELETED') {
-      return res.status(400).json({
-        success: false,
-        message: 'Note must be in soft-deleted status before it can be permanently deleted.'
-      });
-    }
-
-    // Clean up local attachments files if any
-    for (const attachment of note.attachments) {
-      if (attachment.fileUrl && attachment.fileUrl.startsWith('/uploads/')) {
-        const filePath = path.join(__dirname, '../public', attachment.fileUrl);
-        if (fs.existsSync(filePath)) {
-          try {
-            fs.unlinkSync(filePath);
-          } catch (err) {
-            console.error('Failed to delete attachment file:', err);
-          }
-        }
-      }
-    }
-
-    await Note.deleteOne({ _id: id });
-    await clearUserCache('notes', req.user._id);
-
-    return res.status(200).json({
-      success: true,
-      message: 'Note permanently deleted successfully.'
-    });
-
-  } catch (error) {
-    console.error('Permanent delete note error:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Server error while permanently deleting note.',
       error: error.message
     });
   }

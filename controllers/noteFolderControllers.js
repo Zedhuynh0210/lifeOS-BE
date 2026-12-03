@@ -203,11 +203,10 @@ exports.updateNoteFolder = async (req, res) => {
   }
 };
 
-// DELETE /note-folders/:id (Soft delete note folder, or permanent delete if permanent=true)
+// DELETE /note-folders/:id (Soft delete note folder)
 exports.deleteNoteFolder = async (req, res) => {
   try {
     const { id } = req.params;
-    const { permanent } = req.query;
 
     const folder = await NoteFolder.findOne({ _id: id, userId: req.user._id });
     if (!folder) {
@@ -217,30 +216,10 @@ exports.deleteNoteFolder = async (req, res) => {
       });
     }
 
-    if (permanent === 'true') {
-      if (folder.status !== 'DELETED') {
-        return res.status(400).json({
-          success: false,
-          message: 'NoteFolder must be soft-deleted before permanent deletion.'
-        });
-      }
-
-      // Safely set folderId to null for all notes that are in this folder
-      await Note.updateMany({ folderId: id, userId: req.user._id }, { folderId: null });
-      await NoteFolder.deleteOne({ _id: id });
-      await clearUserCache('note-folders', req.user._id);
-      await clearUserCache('notes', req.user._id);
-
-      return res.status(200).json({
-        success: true,
-        message: 'NoteFolder permanently deleted successfully and associated notes uncategorized.'
-      });
-    }
-
     if (folder.status === 'DELETED') {
       return res.status(400).json({
         success: false,
-        message: 'NoteFolder is already soft-deleted. Use permanent delete endpoint to remove it permanently.'
+        message: 'NoteFolder is already soft-deleted.'
       });
     }
 
@@ -265,7 +244,6 @@ exports.deleteNoteFolder = async (req, res) => {
   }
 };
 
-// DELETE /note-folders/:id/permanent (Permanently delete a soft-deleted note folder)
 // Restore a soft-deleted note folder
 exports.restoreNoteFolder = async (req, res) => {
   try {
@@ -302,46 +280,6 @@ exports.restoreNoteFolder = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while restoring note folder.',
-      error: error.message
-    });
-  }
-};
-
-exports.permanentDeleteNoteFolder = async (req, res) => {
-  try {
-    const { id } = req.params;
-
-    const folder = await NoteFolder.findOne({ _id: id, userId: req.user._id });
-    if (!folder) {
-      return res.status(404).json({
-        success: false,
-        message: 'NoteFolder not found.'
-      });
-    }
-
-    if (folder.status !== 'DELETED') {
-      return res.status(400).json({
-        success: false,
-        message: 'NoteFolder must be in soft-deleted status before it can be permanently deleted.'
-      });
-    }
-
-    // Safely set folderId to null for all notes that are in this folder
-    await Note.updateMany({ folderId: id, userId: req.user._id }, { folderId: null });
-    await NoteFolder.deleteOne({ _id: id });
-    await clearUserCache('note-folders', req.user._id);
-    await clearUserCache('notes', req.user._id);
-
-    return res.status(200).json({
-      success: true,
-      message: 'NoteFolder permanently deleted successfully and associated notes uncategorized.'
-    });
-
-  } catch (error) {
-    console.error('Permanent delete note folder error:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Server error while permanently deleting note folder.',
       error: error.message
     });
   }

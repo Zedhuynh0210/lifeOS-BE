@@ -576,11 +576,10 @@ exports.checkDeadlines = async (req, res) => {
   }
 };
 
-// Soft delete an existing task (or permanent delete if query permanent=true)
+// Soft delete an existing task
 exports.deleteTask = async (req, res) => {
   try {
     const { id } = req.params;
-    const { permanent } = req.query;
 
     const task = await Task.findOne({ _id: id, userId: req.user._id });
 
@@ -591,25 +590,10 @@ exports.deleteTask = async (req, res) => {
       });
     }
 
-    if (permanent === 'true') {
-      if (task.status !== 'DELETED') {
-        return res.status(400).json({
-          success: false,
-          message: 'Task must be soft-deleted before permanent deletion.'
-        });
-      }
-      await Task.deleteOne({ _id: id });
-      await clearUserCache('tasks', req.user._id);
-      return res.status(200).json({
-        success: true,
-        message: 'Task permanently deleted successfully.'
-      });
-    }
-
     if (task.status === 'DELETED') {
       return res.status(400).json({
         success: false,
-        message: 'Task is already soft-deleted. Use permanent delete endpoint to remove it permanently.'
+        message: 'Task is already soft-deleted.'
       });
     }
 
@@ -629,45 +613,6 @@ exports.deleteTask = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while deleting task.',
-      error: error.message
-    });
-  }
-};
-
-// Permanently delete a task (only if already soft-deleted)
-exports.permanentDeleteTask = async (req, res) => {
-  try {
-    const { id } = req.params;
-
-    const task = await Task.findOne({ _id: id, userId: req.user._id });
-
-    if (!task) {
-      return res.status(404).json({
-        success: false,
-        message: 'Task not found.'
-      });
-    }
-
-    if (task.status !== 'DELETED') {
-      return res.status(400).json({
-        success: false,
-        message: 'Task must be in soft-deleted status before it can be permanently deleted.'
-      });
-    }
-
-    await Task.deleteOne({ _id: id });
-    await clearUserCache('tasks', req.user._id);
-
-    return res.status(200).json({
-      success: true,
-      message: 'Task permanently deleted successfully.'
-    });
-
-  } catch (error) {
-    console.error('Permanent delete task error:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Server error while permanently deleting task.',
       error: error.message
     });
   }

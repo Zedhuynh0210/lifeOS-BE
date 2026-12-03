@@ -251,7 +251,7 @@ router.put('/:id', authenticateToken, categoryController.updateCategory);
  * /categories/{id}:
  *   delete:
  *     summary: Soft delete a category by ID
- *     description: Marks the category as soft-deleted by setting status to DELETED. Can also permanently delete if ?permanent=true is provided. Category cannot be deleted if active transaction records exist.
+ *     description: Marks the category as soft-deleted by setting status to DELETED. Category cannot be deleted if active transaction records exist.
  *     tags: [Categories]
  *     security:
  *       - bearerAuth: []
@@ -262,15 +262,9 @@ router.put('/:id', authenticateToken, categoryController.updateCategory);
  *         schema:
  *           type: string
  *         description: The MongoDB ID of the category to soft delete
- *       - in: query
- *         name: permanent
- *         required: false
- *         schema:
- *           type: boolean
- *         description: Set to true to permanently delete (category must be in soft-deleted status first)
  *     responses:
  *       200:
- *         description: Category soft-deleted (or permanently deleted) successfully
+ *         description: Category soft-deleted successfully
  *         content:
  *           application/json:
  *             schema:
@@ -294,47 +288,6 @@ router.put('/:id', authenticateToken, categoryController.updateCategory);
  *         description: Server error
  */
 router.delete('/:id', authenticateToken, categoryController.deleteCategory);
-
-/**
- * @swagger
- * /categories/{id}/permanent:
- *   delete:
- *     summary: Permanently delete a soft-deleted category
- *     description: Permanently removes a category from the database. The category must already be in soft-deleted (DELETED) status and have no active transaction records.
- *     tags: [Categories]
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *         description: The MongoDB ID of the soft-deleted category to permanently delete
- *     responses:
- *       200:
- *         description: Category permanently deleted successfully
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                   example: true
- *                 message:
- *                   type: string
- *                   example: Category permanently deleted successfully.
- *       400:
- *         description: Category is not in soft-deleted status or has active transaction records
- *       401:
- *         description: Access denied or invalid token
- *       404:
- *         description: Category not found
- *       500:
- *         description: Server error
- */
-router.delete('/:id/permanent', authenticateToken, categoryController.permanentDeleteCategory);
 
 /**
  * @swagger

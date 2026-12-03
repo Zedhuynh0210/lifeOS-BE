@@ -606,7 +606,7 @@ router.put('/:id/status', authenticateToken, taskController.updateTaskStatus);
  * /tasks/{id}:
  *   delete:
  *     summary: Soft delete an existing task
- *     description: Marks the task as soft-deleted by setting status to DELETED and deletedAt timestamp. Can also permanently delete if ?permanent=true is provided.
+ *     description: Marks the task as soft-deleted by setting status to DELETED and deletedAt timestamp.
  *     tags: [Tasks]
  *     security:
  *       - bearerAuth: []
@@ -617,15 +617,9 @@ router.put('/:id/status', authenticateToken, taskController.updateTaskStatus);
  *         schema:
  *           type: string
  *         description: The MongoDB ID of the task to soft delete
- *       - in: query
- *         name: permanent
- *         required: false
- *         schema:
- *           type: boolean
- *         description: Set to true to permanently delete (task must be in soft-deleted status first)
  *     responses:
  *       200:
- *         description: Task soft-deleted (or permanently deleted) successfully
+ *         description: Task soft-deleted successfully
  *         content:
  *           application/json:
  *             schema:
@@ -640,7 +634,7 @@ router.put('/:id/status', authenticateToken, taskController.updateTaskStatus);
  *                 data:
  *                   $ref: '#/components/schemas/Task'
  *       400:
- *         description: Task is already soft-deleted or not in soft-deleted status when attempting permanent delete
+ *         description: Task is already soft-deleted
  *       401:
  *         description: Access denied or invalid token
  *       404:
@@ -649,47 +643,6 @@ router.put('/:id/status', authenticateToken, taskController.updateTaskStatus);
  *         description: Server error
  */
 router.delete('/:id', authenticateToken, taskController.deleteTask);
-
-/**
- * @swagger
- * /tasks/{id}/permanent:
- *   delete:
- *     summary: Permanently delete a soft-deleted task
- *     description: Permanently removes a task from the database. The task must already be in soft-deleted (DELETED) status.
- *     tags: [Tasks]
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *         description: The MongoDB ID of the soft-deleted task to permanently remove
- *     responses:
- *       200:
- *         description: Task permanently deleted successfully
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                   example: true
- *                 message:
- *                   type: string
- *                   example: Task permanently deleted successfully.
- *       400:
- *         description: Task is not in soft-deleted status
- *       401:
- *         description: Access denied or invalid token
- *       404:
- *         description: Task not found or not owned by user
- *       500:
- *         description: Server error
- */
-router.delete('/:id/permanent', authenticateToken, taskController.permanentDeleteTask);
 
 /**
  * @swagger

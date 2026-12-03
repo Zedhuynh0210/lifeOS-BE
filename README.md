@@ -98,17 +98,14 @@ Hệ thống Backend API cho ứng dụng quản lý cá nhân LifeOS (Personal 
      npm start
      ```
 
-### 7. Cơ Chế Xóa Mềm & Xóa Vĩnh Viễn (Soft Delete & Permanent Delete)
-Toàn bộ các model trong hệ thống (`Task`, `Category`, `Expense`, `Habit`, `Note`, `NoteFolder`, `Notification`) đều hỗ trợ cơ chế xóa mềm và xóa vĩnh viễn chuẩn mực:
+### 7. Cơ Chế Xóa Mềm & Khôi Phục (Soft Delete & Restore)
+Toàn bộ các model trong hệ thống (`Task`, `Category`, `Expense`, `Habit`, `Note`, `NoteFolder`, `Notification`) đều áp dụng cơ chế xóa mềm theo `status`:
 - **Xóa mềm (Soft Delete) qua `DELETE /<resources>/:id`**:
   - Chuyển `status` sang `'DELETED'` và lưu thời điểm xóa vào `deletedAt`.
   - Dữ liệu bị xóa mềm sẽ tự động được ẩn khỏi các API danh sách `GET` thông thường, dashboards, thống kê, và scheduler thông báo.
   - Người dùng có thể xem lại dữ liệu đã xóa mềm bằng cách truyền query `?status=DELETED`.
 - **Khôi phục dữ liệu (Restore) qua `PATCH /<resources>/:id/restore`**:
   - Khôi phục dữ liệu đã xóa mềm trở lại trạng thái hoạt động (`ACTIVE` hoặc `TODO`).
-- **Xóa vĩnh viễn (Permanent / Hard Delete) qua `DELETE /<resources>/:id/permanent`** (hoặc `DELETE /<resources>/:id?permanent=true`):
-  - Chỉ cho phép xóa vĩnh viễn khi item đã ở trạng thái xóa mềm (`status: 'DELETED'`). Nếu item chưa ở trạng thái xóa mềm, hệ thống sẽ trả về lỗi `400 Bad Request`.
-  - Xóa hoàn toàn bản ghi khỏi MongoDB và tự động thu hồi tài nguyên liên quan (dọn dẹp file ảnh icon/đính kèm trên server, dọn dẹp habit logs, gỡ liên kết note folders).
 
 ### 8. Tăng Tốc Độ API Bằng Bộ Nhớ Đệm Redis (Redis Caching)
 Hệ thống tích hợp **Redis (Render Key Value)** qua thư viện `ioredis`:

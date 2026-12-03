@@ -193,18 +193,15 @@ Hệ thống sử dụng `node-cron` chạy nền đồng bộ theo múi giờ V
 
 ---
 
-## 8. CƠ CHẾ XÓA MỀM, KHÔI PHỤC & XÓA VĨNH VIỄN (SOFT DELETE LIFECYCLE)
+## 8. CƠ CHẾ XÓA MỀM & KHÔI PHỤC (SOFT DELETE LIFECYCLE)
 
-Toàn bộ 7 mô hình tài nguyên chính (`Task`, `Category`, `Expense`, `Habit`, `Note`, `NoteFolder`, `Notification`) tuân thủ nghiêm ngặt quy trình quản lý vòng đời dữ liệu 3 giai đoạn:
+Toàn bộ 7 mô hình tài nguyên chính (`Task`, `Category`, `Expense`, `Habit`, `Note`, `NoteFolder`, `Notification`) tuân thủ nghiêm ngặt quy trình quản lý vòng đời dữ liệu theo trạng thái (`status`):
 
 ```
 [HOẠT ĐỘNG (ACTIVE/TODO)]
        │
        ▼ (DELETE /:id)
 [THÙNG RÁC (XÓA MỀM - DELETED)] ───(PATCH /:id/restore)───► [HOẠT ĐỘNG TRỞ LẠI]
-       │
-       ▼ (DELETE /:id/permanent)
-[XÓA VĨNH VIỄN KHỎI DATABASE]
 ```
 
 1. **Xóa mềm (Soft Delete - `DELETE /:id`)**:
@@ -215,9 +212,6 @@ Toàn bộ 7 mô hình tài nguyên chính (`Task`, `Category`, `Expense`, `Habi
    - Đưa dữ liệu trở lại trạng thái hoạt động bình thường (`ACTIVE` hoặc `TODO`), đặt `deletedAt = null`.
    - Riêng với Category: Kiểm tra tự động để tránh conflict nếu trong thời gian xóa đã có một danh mục khác trùng tên được tạo.
    - Riêng với Habit: Tự động kích hoạt lại `isActive = true`.
-3. **Xóa vĩnh viễn (Permanent Delete - `DELETE /:id/permanent`)**:
-   - **Chặn xóa trực tiếp**: Chỉ cho phép xóa vĩnh viễn khi bản ghi **đã nằm trong trạng thái xóa mềm**. Nếu cố tình xóa bản ghi đang hoạt động, hệ thống sẽ trả về mã lỗi `400 Bad Request`.
-   - Xóa hoàn toàn bản ghi khỏi MongoDB và giải phóng tài nguyên liên quan (xóa file icon, tệp đính kèm, xóa habit logs, gỡ liên kết thư mục).
 
 ---
 

@@ -458,7 +458,7 @@ router.put('/:id', authenticateToken, expenseController.updateExpense);
  * /expenses/{id}:
  *   delete:
  *     summary: Soft delete a financial transaction by ID
- *     description: Marks the expense record as soft-deleted by setting status to DELETED and deletedAt timestamp. Can also permanently delete if ?permanent=true is provided.
+ *     description: Marks the expense record as soft-deleted by setting status to DELETED and deletedAt timestamp.
  *     tags: [Expenses]
  *     security:
  *       - bearerAuth: []
@@ -469,15 +469,9 @@ router.put('/:id', authenticateToken, expenseController.updateExpense);
  *         schema:
  *           type: string
  *         description: The MongoDB ID of the expense record to soft delete
- *       - in: query
- *         name: permanent
- *         required: false
- *         schema:
- *           type: boolean
- *         description: Set to true to permanently delete (record must be in soft-deleted status first)
  *     responses:
  *       200:
- *         description: Expense record soft-deleted (or permanently deleted) successfully
+ *         description: Expense record soft-deleted successfully
  *         content:
  *           application/json:
  *             schema:
@@ -492,7 +486,7 @@ router.put('/:id', authenticateToken, expenseController.updateExpense);
  *                 data:
  *                   $ref: '#/components/schemas/Expense'
  *       400:
- *         description: Expense record is already soft-deleted or not in soft-deleted status when attempting permanent delete
+ *         description: Expense record is already soft-deleted
  *       401:
  *         description: Access denied or invalid token
  *       404:
@@ -501,47 +495,6 @@ router.put('/:id', authenticateToken, expenseController.updateExpense);
  *         description: Server error
  */
 router.delete('/:id', authenticateToken, expenseController.deleteExpense);
-
-/**
- * @swagger
- * /expenses/{id}/permanent:
- *   delete:
- *     summary: Permanently delete a soft-deleted expense record
- *     description: Permanently removes an expense transaction record from the database. The record must already be in soft-deleted (DELETED) status.
- *     tags: [Expenses]
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *         description: The MongoDB ID of the soft-deleted expense record to permanently remove
- *     responses:
- *       200:
- *         description: Expense record permanently deleted successfully
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                   example: true
- *                 message:
- *                   type: string
- *                   example: Expense record permanently deleted successfully.
- *       400:
- *         description: Expense record is not in soft-deleted status
- *       401:
- *         description: Access denied or invalid token
- *       404:
- *         description: Expense record not found
- *       500:
- *         description: Server error
- */
-router.delete('/:id/permanent', authenticateToken, expenseController.permanentDeleteExpense);
 
 /**
  * @swagger

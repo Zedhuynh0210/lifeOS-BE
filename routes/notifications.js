@@ -414,7 +414,7 @@ router.put('/:id/read', authenticateToken, notificationController.markAsRead);
  * /notifications/{id}:
  *   delete:
  *     summary: Soft delete a notification by ID
- *     description: Marks the notification as soft-deleted by setting status to DELETED and deletedAt timestamp. Can also permanently delete if ?permanent=true is provided.
+ *     description: Marks the notification as soft-deleted by setting status to DELETED and deletedAt timestamp.
  *     tags: [Notifications]
  *     security:
  *       - bearerAuth: []
@@ -425,15 +425,9 @@ router.put('/:id/read', authenticateToken, notificationController.markAsRead);
  *         schema:
  *           type: string
  *         description: The MongoDB ID of the notification to soft delete
- *       - in: query
- *         name: permanent
- *         required: false
- *         schema:
- *           type: boolean
- *         description: Set to true to permanently delete (notification must be in soft-deleted status first)
  *     responses:
  *       200:
- *         description: Notification soft-deleted (or permanently deleted) successfully
+ *         description: Notification soft-deleted successfully
  *         content:
  *           application/json:
  *             schema:
@@ -448,7 +442,7 @@ router.put('/:id/read', authenticateToken, notificationController.markAsRead);
  *                 data:
  *                   $ref: '#/components/schemas/Notification'
  *       400:
- *         description: Notification is already soft-deleted or not in soft-deleted status when attempting permanent delete
+ *         description: Notification is already soft-deleted
  *       401:
  *         description: Access denied or invalid token
  *       404:
@@ -457,47 +451,6 @@ router.put('/:id/read', authenticateToken, notificationController.markAsRead);
  *         description: Server error
  */
 router.delete('/:id', authenticateToken, notificationController.deleteNotification);
-
-/**
- * @swagger
- * /notifications/{id}/permanent:
- *   delete:
- *     summary: Permanently delete a soft-deleted notification
- *     description: Permanently removes a notification from the database. The notification must already be in soft-deleted (DELETED) status.
- *     tags: [Notifications]
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *         description: The MongoDB ID of the soft-deleted notification to permanently remove
- *     responses:
- *       200:
- *         description: Notification permanently deleted successfully
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                   example: true
- *                 message:
- *                   type: string
- *                   example: Notification permanently deleted successfully.
- *       400:
- *         description: Notification is not in soft-deleted status
- *       401:
- *         description: Access denied or invalid token
- *       404:
- *         description: Notification not found
- *       500:
- *         description: Server error
- */
-router.delete('/:id/permanent', authenticateToken, notificationController.permanentDeleteNotification);
 
 /**
  * @swagger

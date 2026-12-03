@@ -305,11 +305,10 @@ exports.updateExpense = async (req, res) => {
   }
 };
 
-// DELETE /expenses/:id (Soft delete expense record, or permanent delete if permanent=true)
+// DELETE /expenses/:id (Soft delete expense record)
 exports.deleteExpense = async (req, res) => {
   try {
     const { id } = req.params;
-    const { permanent } = req.query;
 
     const expense = await Expense.findOne({ _id: id, userId: req.user._id });
     if (!expense) {
@@ -319,25 +318,10 @@ exports.deleteExpense = async (req, res) => {
       });
     }
 
-    if (permanent === 'true') {
-      if (expense.status !== 'DELETED') {
-        return res.status(400).json({
-          success: false,
-          message: 'Expense record must be soft-deleted before permanent deletion.'
-        });
-      }
-      await Expense.deleteOne({ _id: id });
-      await clearUserCache('expenses', req.user._id);
-      return res.status(200).json({
-        success: true,
-        message: 'Expense record permanently deleted successfully.'
-      });
-    }
-
     if (expense.status === 'DELETED') {
       return res.status(400).json({
         success: false,
-        message: 'Expense record is already soft-deleted. Use permanent delete endpoint to remove it permanently.'
+        message: 'Expense record is already soft-deleted.'
       });
     }
 
@@ -362,7 +346,6 @@ exports.deleteExpense = async (req, res) => {
   }
 };
 
-// DELETE /expenses/:id/permanent (Permanently delete a soft-deleted expense record)
 // Restore a soft-deleted expense record
 exports.restoreExpense = async (req, res) => {
   try {
@@ -399,42 +382,6 @@ exports.restoreExpense = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while restoring expense record.',
-      error: error.message
-    });
-  }
-};
-
-exports.permanentDeleteExpense = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const expense = await Expense.findOne({ _id: id, userId: req.user._id });
-    if (!expense) {
-      return res.status(404).json({
-        success: false,
-        message: 'Expense record not found.'
-      });
-    }
-
-    if (expense.status !== 'DELETED') {
-      return res.status(400).json({
-        success: false,
-        message: 'Expense record must be in soft-deleted status before it can be permanently deleted.'
-      });
-    }
-
-    await Expense.deleteOne({ _id: id });
-    await clearUserCache('expenses', req.user._id);
-
-    return res.status(200).json({
-      success: true,
-      message: 'Expense record permanently deleted successfully.'
-    });
-
-  } catch (error) {
-    console.error('Permanent delete expense error:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Server error while permanently deleting expense record.',
       error: error.message
     });
   }
