@@ -1,0 +1,165 @@
+require('dotenv').config();
+var createError = require('http-errors');
+var express = require('express');
+var path = require('path');
+var cookieParser = require('cookie-parser');
+var logger = require('morgan');
+var mongoose = require('mongoose');
+var cors = require('cors');
+var swaggerUi = require('swagger-ui-express');
+var swaggerJsdoc = require('swagger-jsdoc');
+const { initRedis } = require('./utils/cache');
+
+// Initialize Redis cache (non-blocking, fails gracefully if unavailable)
+initRedis();
+
+// Database connection
+const dbUri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/lifeos';
+const scheduler = require('./utils/scheduler');
+
+mongoose.connect(dbUri)
+  .then(() => {
+    console.log('Connected to MongoDB successfully!');
+    // Start background task scheduler
+    scheduler.startScheduler();
+  })
+  .catch(err => console.error('MongoDB connection error:', err));
+
+var indexRouter = require('./routes/index');
+var usersRouter = require('./routes/users');
+var tasksRouter = require('./routes/tasks');
+var notificationsRouter = require('./routes/notifications');
+var habitsRouter = require('./routes/habits');
+var habitLogsRouter = require('./routes/habitLogs');
+var notesRouter = require('./routes/notes');
+var noteFoldersRouter = require('./routes/noteFolders');
+var categoriesRouter = require('./routes/categories');
+var expensesRouter = require('./routes/expenses');
+
+var app = express();
+
+// Swagger configuration
+const swaggerOptions = {
+  definition: {
+    openapi: '3.0.0',
+    info: {
+      title: 'LifeOS API Documentation',
+      version: '1.0.0',
+      description: 'API documentation for the LifeOS application, including User Registration and Login.',
+    },
+    servers: [
+      {
+        url: process.env.RENDER_EXTERNAL_URL || `http://localhost:${process.env.PORT || 3000}`,
+        description: 'Current Environment Server',
+      },
+      {
+        url: 'https://lifeos-be-mmx9.onrender.com',
+        description: 'Production Server (Render)',
+      },
+      {
+        url: `http://localhost:${process.env.PORT || 3000}`,
+        description: 'Local Development Server',
+      },
+    ],
+  },
+  apis: ['./routes/*.js'],
+};
+
+// view engine setup
+app.set('views', path.join(__dirname, 'views'));
+app.set('view engine', 'jade');
+
+app.use(logger('dev'));
+app.use(cors());
+app.use(express.json());
+app.use(express.urlencoded({ extended: false }));
+app.use(cookieParser());
+app.use(express.static(path.join(__dirname, 'public')));
+
+// Mount API routes first
+app.use('/users', usersRouter);
+app.use('/tasks', tasksRouter);
+app.use('/notifications', notificationsRouter);
+app.use('/habits', habitsRouter);
+app.use('/habit-logs', habitLogsRouter);
+app.use('/notes', notesRouter);
+app.use('/note-folders', noteFoldersRouter);
+app.use('/categories', categoriesRouter);
+app.use('/expenses', expensesRouter);
+
+// Disable caching for Swagger UI assets to prevent 304 browser cache issues
+app.use((req, res, next) => {
+  if (req.url === '/' || req.url.includes('swagger') || req.url.includes('init')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+  }
+  next();
+});
+
+// Swagger UI configuration (mount at root '/' AFTER api routes)
+const swaggerSpec = swaggerJsdoc(swaggerOptions);
+const swaggerUiOptions = {
+  swaggerOptions: {
+    deepLinking: false
+  },
+  customCss: `
+    .swagger-ui pre,
+    .swagger-ui code,
+    .swagger-ui pre *,
+    .swagger-ui code *,
+    .swagger-ui .json-string,
+    .swagger-ui .microlight,
+    .swagger-ui .highlight-code,
+    .swagger-ui .highlight-code * {
+      white-space: pre-wrap !important;
+      word-wrap: break-word !important;
+      word-break: break-all !important;
+      overflow-wrap: break-word !important;
+    }
+    .swagger-ui pre {
+      padding-bottom: 45px !important;
+    }
+    .swagger-ui .copy-to-clipboard,
+    .swagger-ui .download-contents {
+      top: auto !important;
+      bottom: 10px !important;
+    }
+    .swagger-ui .info .oas-badge,
+    .swagger-ui .info .version {
+      display: inline-block !important;
+      background: transparent !important;
+      background-color: transparent !important;
+      border: none !important;
+      box-shadow: none !important;
+      color: #ffffff !important;
+      padding: 0 !important;
+      font-size: 14px !important;
+      font-weight: 600 !important;
+      margin: 0 0 0 4px !important;
+      height: auto !important;
+      width: auto !important;
+      min-width: 0 !important;
+      text-align: left !important;
+    }
+  `
+};
+app.use('/', swaggerUi.serve, swaggerUi.setup(swaggerSpec, swaggerUiOptions));
+
+// catch 404 and forward to error handler
+app.use(function (req, res, next) {
+  next(createError(404));
+});
+
+// error handler
+app.use(function (err, req, res, next) {
+  // set locals, only providing error in development
+  res.locals.message = err.message;
+  res.locals.error = req.app.get('env') === 'development' ? err : {};
+
+  // render the error page
+  res.status(err.status || 500);
+  res.render('error');
+});
+
+module.exports = app;
