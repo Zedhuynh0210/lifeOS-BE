@@ -1,0 +1,90 @@
+process.env.NODE_ENV = 'test';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+
+test('All Mongoose models load cleanly', () => {
+  const models = [
+    'Category',
+    'Expense',
+    'Habit',
+    'HabitLog',
+    'Note',
+    'NoteFolder',
+    'Notification',
+    'Task',
+    'User',
+  ];
+
+  for (const modelName of models) {
+    const model = require(`../models/${modelName}`);
+    assert.ok(model && model.modelName === modelName, `Model ${modelName} failed to load`);
+  }
+});
+
+test('All controllers load cleanly without hard-delete handlers', () => {
+  const controllers = [
+    'categoryControllers',
+    'expenseControllers',
+    'habitControllers',
+    'noteControllers',
+    'noteFolderControllers',
+    'notificationControllers',
+    'taskControllers',
+    'userControllers',
+  ];
+
+  for (const ctrlName of controllers) {
+    const ctrl = require(`../controllers/${ctrlName}`);
+    assert.equal(typeof ctrl, 'object', `Controller ${ctrlName} should export an object`);
+
+    const permanentHandlers = Object.keys(ctrl).filter((key) =>
+      key.toLowerCase().includes('permanentdelete')
+    );
+    assert.deepEqual(
+      permanentHandlers,
+      [],
+      `Controller ${ctrlName} should not export permanent delete handlers`
+    );
+  }
+});
+
+test('Cache utility handles offline Redis gracefully', async () => {
+  const { getCache, setCache, clearUserCache, buildListKey, buildItemKey } = require('../utils/cache');
+
+  const keyA = buildListKey('tasks', 'user1', { status: 'TODO', page: '1' });
+  const keyB = buildListKey('tasks', 'user1', { page: '1', status: 'TODO' });
+  assert.equal(keyA, keyB, 'buildListKey should be deterministic regardless of key order');
+  assert.equal(buildItemKey('tasks', 'abc'), 'tasks:abc');
+
+  const cached = await getCache(keyA);
+  assert.equal(cached, null);
+
+  await assert.doesNotReject(() => setCache(keyA, { ok: true }, 30));
+  await assert.doesNotReject(() => clearUserCache('tasks', 'user1'));
+});
+
+test('Express app serves /health and protects /tasks with auth middleware', async () => {
+  const app = require('../app');
+  const server = http.createServer(app);
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const healthRes = await fetch(`${baseUrl}/health`);
+    assert.equal(healthRes.status, 200);
+    const healthBody = await healthRes.json();
+    assert.equal(healthBody.status, 'ok');
+    assert.equal(typeof healthBody.timestamp, 'string');
+
+    const tasksRes = await fetch(`${baseUrl}/tasks`);
+    assert.equal(tasksRes.status, 401);
+    const tasksBody = await tasksRes.json();
+    assert.equal(tasksBody.success, false);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

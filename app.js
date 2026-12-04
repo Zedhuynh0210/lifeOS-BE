@@ -9,21 +9,23 @@ var cors = require('cors');
 var swaggerUi = require('swagger-ui-express');
 var swaggerJsdoc = require('swagger-jsdoc');
 const { initRedis } = require('./utils/cache');
-
-// Initialize Redis cache (non-blocking, fails gracefully if unavailable)
-initRedis();
-
-// Database connection
-const dbUri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/lifeos';
 const scheduler = require('./utils/scheduler');
 
-mongoose.connect(dbUri)
-  .then(() => {
-    console.log('Connected to MongoDB successfully!');
-    // Start background task scheduler
-    scheduler.startScheduler();
-  })
-  .catch(err => console.error('MongoDB connection error:', err));
+if (process.env.NODE_ENV !== 'test') {
+  // Initialize Redis cache (non-blocking, fails gracefully if unavailable)
+  initRedis();
+
+  // Database connection
+  const dbUri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/lifeos';
+
+  mongoose.connect(dbUri)
+    .then(() => {
+      console.log('Connected to MongoDB successfully!');
+      // Start background task scheduler
+      scheduler.startScheduler();
+    })
+    .catch(err => console.error('MongoDB connection error:', err));
+}
 
 var indexRouter = require('./routes/index');
 var usersRouter = require('./routes/users');
@@ -75,6 +77,15 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 app.use(cookieParser());
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Health check endpoint for Render & CI/CD
+app.get('/health', (req, res) => {
+  res.status(200).json({
+    status: 'ok',
+    uptime: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString()
+  });
+});
 
 // Mount API routes first
 app.use('/users', usersRouter);
