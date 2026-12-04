@@ -28,7 +28,7 @@ const { authenticateToken } = require('../middleware/auth');
  *           description: Priority level of the task
  *         status:
  *           type: string
- *           enum: [TODO, IN_PROGRESS, DONE, DELETED]
+ *           enum: [TODO, IN_PROGRESS, IN_REVIEW, DONE, DELETED]
  *           description: The progress status of the task (DELETED indicates soft-deleted)
  *         deletedAt:
  *           type: string
@@ -160,7 +160,7 @@ router.get('/', authenticateToken, taskController.getTasks);
  *         name: status
  *         schema:
  *           type: string
- *         description: Comma-separated list of statuses to filter by (e.g., TODO,IN_PROGRESS,DONE)
+ *         description: Comma-separated list of statuses to filter by (e.g., TODO,IN_PROGRESS,IN_REVIEW,DONE)
  *       - in: query
  *         name: priority
  *         schema:
@@ -272,6 +272,10 @@ router.post('/', authenticateToken, taskController.createTask);
  *                       type: integer
  *                       description: Count of tasks in IN_PROGRESS status
  *                       example: 4
+ *                     inReviewCount:
+ *                       type: integer
+ *                       description: Count of tasks in IN_REVIEW status
+ *                       example: 2
  *                     completedCount:
  *                       type: integer
  *                       description: Count of tasks in DONE status
@@ -328,6 +332,9 @@ router.get('/analytics', authenticateToken, taskController.getTaskAnalytics);
  *                         inProgress:
  *                           type: integer
  *                           example: 4
+ *                         inReview:
+ *                           type: integer
+ *                           example: 2
  *                         completed:
  *                           type: integer
  *                           example: 3
@@ -571,7 +578,7 @@ router.put('/:id', authenticateToken, taskController.updateTask);
  *             properties:
  *               status:
  *                 type: string
- *                 enum: [TODO, IN_PROGRESS, DONE]
+ *                 enum: [TODO, IN_PROGRESS, IN_REVIEW, DONE]
  *                 description: The new status to transition the task into
  *                 example: DONE
  *     responses:

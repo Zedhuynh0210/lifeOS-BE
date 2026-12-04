@@ -29,7 +29,7 @@ const taskSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['TODO', 'IN_PROGRESS', 'DONE', 'DELETED'],
+    enum: ['TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'DELETED'],
     default: 'TODO'
   },
   deletedAt: {

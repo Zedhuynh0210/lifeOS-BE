@@ -262,10 +262,10 @@ exports.updateTaskStatus = async (req, res) => {
     }
 
     const normalizedStatus = status.toUpperCase();
-    if (!['TODO', 'IN_PROGRESS', 'DONE', 'DELETED'].includes(normalizedStatus)) {
+    if (!['TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE'].includes(normalizedStatus)) {
       return res.status(400).json({
         success: false,
-        message: 'Status must be TODO, IN_PROGRESS, DONE, or DELETED.'
+        message: 'Status must be TODO, IN_PROGRESS, IN_REVIEW, or DONE.'
       });
     }
 
@@ -278,19 +278,16 @@ exports.updateTaskStatus = async (req, res) => {
       });
     }
 
-    task.status = normalizedStatus;
-
-    if (normalizedStatus === 'DELETED') {
-      task.deletedAt = new Date();
-      task.completedAt = null;
-    } else {
-      task.deletedAt = null;
-      if (normalizedStatus === 'DONE') {
-        task.completedAt = new Date();
-      } else {
-        task.completedAt = null;
-      }
+    if (task.status === 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot update status of a soft-deleted task. Restore it first.'
+      });
     }
+
+    task.status = normalizedStatus;
+    task.deletedAt = null;
+    task.completedAt = normalizedStatus === 'DONE' ? new Date() : null;
 
     await task.save();
     await clearUserCache('tasks', req.user._id);
@@ -325,11 +322,13 @@ exports.getTaskAnalytics = async (req, res) => {
 
     let todoCount = 0;
     let inProgressCount = 0;
+    let inReviewCount = 0;
     let completedCount = 0;
 
     tasks.forEach(task => {
       if (task.status === 'TODO') todoCount++;
       else if (task.status === 'IN_PROGRESS') inProgressCount++;
+      else if (task.status === 'IN_REVIEW') inReviewCount++;
       else if (task.status === 'DONE') completedCount++;
     });
 
@@ -343,6 +342,7 @@ exports.getTaskAnalytics = async (req, res) => {
         totalTasks,
         todoCount,
         inProgressCount,
+        inReviewCount,
         completedCount,
         completionRate,
         completionRateDisplay
@@ -818,6 +818,7 @@ exports.getTasksDashboard = async (req, res) => {
 
     let todoCount = 0;
     let inProgressCount = 0;
+    let inReviewCount = 0;
     let completedCount = 0;
     let overdueCount = 0;
 
@@ -834,6 +835,11 @@ exports.getTasksDashboard = async (req, res) => {
         }
       } else if (task.status === 'IN_PROGRESS') {
         inProgressCount++;
+        if (task.deadline && task.deadline < now) {
+          overdueCount++;
+        }
+      } else if (task.status === 'IN_REVIEW') {
+        inReviewCount++;
         if (task.deadline && task.deadline < now) {
           overdueCount++;
         }
@@ -915,6 +921,7 @@ exports.getTasksDashboard = async (req, res) => {
         statusCounts: {
           todo: todoCount,
           inProgress: inProgressCount,
+          inReview: inReviewCount,
           completed: completedCount,
           overdue: overdueCount
         },
