@@ -84,6 +84,23 @@ test('Express app serves /health and protects /tasks with auth middleware', asyn
     assert.equal(tasksRes.status, 401);
     const tasksBody = await tasksRes.json();
     assert.equal(tasksBody.success, false);
+
+    // CORS allowed origin (Vercel FE)
+    const allowedCorsRes = await fetch(`${baseUrl}/health`, {
+      headers: { Origin: 'https://lifeos-personaldashboard.vercel.app' },
+    });
+    assert.equal(allowedCorsRes.status, 200);
+    assert.equal(
+      allowedCorsRes.headers.get('access-control-allow-origin'),
+      'https://lifeos-personaldashboard.vercel.app'
+    );
+    assert.equal(allowedCorsRes.headers.get('access-control-allow-credentials'), 'true');
+
+    // CORS blocked origin
+    const blockedCorsRes = await fetch(`${baseUrl}/health`, {
+      headers: { Origin: 'https://unauthorized-origin.example' },
+    });
+    assert.equal(blockedCorsRes.status, 403);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
