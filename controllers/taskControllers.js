@@ -518,6 +518,8 @@ exports.checkDeadlines = async (req, res) => {
     const endOfToday = new Date();
     endOfToday.setHours(23, 59, 59, 999);
 
+    let hasNewNotification = false;
+
     const createNotificationToday = async (task, type, title, message) => {
       const existing = await Notification.findOne({
         userId: req.user._id,
@@ -536,6 +538,7 @@ exports.checkDeadlines = async (req, res) => {
           isRead: false
         });
         await notification.save();
+        hasNewNotification = true;
         console.log(`[API]: Created DB notification for task "${task.title}" (${type}) for user ${req.user.email}`);
       }
     };
@@ -556,6 +559,10 @@ exports.checkDeadlines = async (req, res) => {
         '⏰ Nhắc nhở: Công việc sắp hết hạn',
         `Công việc "${t.title}" sắp đến hạn vào ngày ${new Date(t.deadline).toLocaleDateString('vi-VN')}.`
       );
+    }
+
+    if (hasNewNotification) {
+      await clearUserCache('notifications', req.user._id);
     }
 
     return res.status(200).json({
