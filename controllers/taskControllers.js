@@ -1,6 +1,13 @@
 const Task = require('../models/Task');
 const Notification = require('../models/Notification');
 const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
+const { emitToUser, emitUnreadCount, emitTaskDeadlines, checkAndEmitTaskDeadlines } = require('../utils/socket');
+
+const triggerRealtimeDeadlineSync = (userId) => {
+  checkAndEmitTaskDeadlines(userId).catch((err) => {
+    console.error('[Task]: Realtime deadline sync error:', err.message);
+  });
+};
 
 // Create a new task
 exports.createTask = async (req, res) => {
@@ -97,6 +104,9 @@ exports.createTask = async (req, res) => {
     const task = new Task(taskData);
     await task.save();
     await clearUserCache('tasks', req.user._id);
+    if (task.deadline) {
+      triggerRealtimeDeadlineSync(req.user._id);
+    }
 
     return res.status(201).json({
       success: true,
@@ -231,6 +241,9 @@ exports.updateTask = async (req, res) => {
 
     await task.save();
     await clearUserCache('tasks', req.user._id);
+    if (deadline !== undefined || task.deadline) {
+      triggerRealtimeDeadlineSync(req.user._id);
+    }
 
     return res.status(200).json({
       success: true,
@@ -291,6 +304,9 @@ exports.updateTaskStatus = async (req, res) => {
 
     await task.save();
     await clearUserCache('tasks', req.user._id);
+    if (task.deadline) {
+      triggerRealtimeDeadlineSync(req.user._id);
+    }
 
     return res.status(200).json({
       success: true,
@@ -539,6 +555,7 @@ exports.checkDeadlines = async (req, res) => {
         });
         await notification.save();
         hasNewNotification = true;
+        emitToUser(req.user._id, 'notification:new', notification);
         console.log(`[API]: Created DB notification for task "${task.title}" (${type}) for user ${req.user.email}`);
       }
     };
@@ -563,7 +580,10 @@ exports.checkDeadlines = async (req, res) => {
 
     if (hasNewNotification) {
       await clearUserCache('notifications', req.user._id);
+      await emitUnreadCount(req.user._id);
     }
+
+    emitTaskDeadlines(req.user._id, { overdue, approaching });
 
     return res.status(200).json({
       success: true,
@@ -608,6 +628,9 @@ exports.deleteTask = async (req, res) => {
     task.deletedAt = new Date();
     await task.save();
     await clearUserCache('tasks', req.user._id);
+    if (task.deadline) {
+      triggerRealtimeDeadlineSync(req.user._id);
+    }
 
     return res.status(200).json({
       success: true,
@@ -650,6 +673,9 @@ exports.restoreTask = async (req, res) => {
     task.deletedAt = null;
     await task.save();
     await clearUserCache('tasks', req.user._id);
+    if (task.deadline) {
+      triggerRealtimeDeadlineSync(req.user._id);
+    }
 
     return res.status(200).json({
       success: true,

@@ -5,6 +5,8 @@ const Notification = require('../models/Notification');
 const Habit = require('../models/Habit');
 const HabitLog = require('../models/HabitLog');
 const { sendEmail } = require('./email');
+const { clearUserCache } = require('./cache');
+const { emitToUser, emitUnreadCount, emitNewNotification, emitTaskDeadlines } = require('./socket');
 
 // Core checking, notification creation, and email sending function
 const checkAndNotifyDeadlines = async () => {
@@ -47,6 +49,8 @@ const checkAndNotifyDeadlines = async () => {
         const endOfToday = new Date();
         endOfToday.setHours(23, 59, 59, 999);
 
+        let hasNewDeadlineNotif = false;
+
         // Helper to check and create a notification if it doesn't already exist today
         const createNotificationToday = async (task, type, title, message) => {
           const existing = await Notification.findOne({
@@ -66,6 +70,8 @@ const checkAndNotifyDeadlines = async () => {
               isRead: false
             });
             await notification.save();
+            hasNewDeadlineNotif = true;
+            emitToUser(user._id, 'notification:new', notification);
             console.log(`[Scheduler]: Created DB notification for task "${task.title}" (${type}) for user ${user.email}`);
           }
         };
@@ -87,6 +93,12 @@ const checkAndNotifyDeadlines = async () => {
             `Công việc "${t.title}" sắp đến hạn vào ngày ${new Date(t.deadline).toLocaleDateString('vi-VN')}.`
           );
         }
+
+        if (hasNewDeadlineNotif) {
+          await clearUserCache('notifications', user._id);
+          await emitUnreadCount(user._id);
+        }
+        emitTaskDeadlines(user._id, { overdue, approaching });
 
         // 2. Send email notification warning
         console.log(`[Scheduler]: Sending deadline notification email to ${user.email}...`);
@@ -204,6 +216,8 @@ const checkAndNotifyUncompletedHabits = async () => {
               isRead: false
             });
             await notification.save();
+            await clearUserCache('notifications', user._id);
+            await emitNewNotification(user._id, notification);
             console.log(`[Scheduler]: Created uncompleted habit notification for "${habit.name}" (User: ${user.email})`);
           }
         }
@@ -277,6 +291,8 @@ const recalculateAllHabitStreaks = async () => {
             isRead: false
           });
           await notification.save();
+          await clearUserCache('notifications', habit.userId);
+          await emitNewNotification(habit.userId, notification);
 
           // 2. Send email warning
           const user = await User.findById(habit.userId);

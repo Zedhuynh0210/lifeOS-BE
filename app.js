@@ -105,6 +105,7 @@ const corsOptions = {
   optionsSuccessStatus: 204
 };
 
+app.set('corsOptions', corsOptions);
 app.use(logger('dev'));
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));

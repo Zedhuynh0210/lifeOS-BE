@@ -3,6 +3,7 @@ const Habit = require('../models/Habit');
 const HabitLog = require('../models/HabitLog');
 const Task = require('../models/Task');
 const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
+const { emitToUser, emitUnreadCount, emitNotificationUpdated } = require('../utils/socket');
 
 // Retrieve all notifications for the authenticated user
 exports.getNotifications = async (req, res) => {
@@ -81,6 +82,11 @@ exports.markAsRead = async (req, res) => {
     }
 
     await clearUserCache('notifications', req.user._id);
+    await emitNotificationUpdated(req.user._id, {
+      action: 'read',
+      notificationId: notification._id,
+      notification
+    });
 
     return res.status(200).json({
       success: true,
@@ -107,6 +113,10 @@ exports.markAllAsRead = async (req, res) => {
     );
 
     await clearUserCache('notifications', req.user._id);
+    await emitNotificationUpdated(req.user._id, {
+      action: 'read_all',
+      modifiedCount: result.modifiedCount || result.nModified || 0
+    });
 
     return res.status(200).json({
       success: true,
@@ -148,6 +158,7 @@ exports.getUncompletedHabitsNotifications = async (req, res) => {
 
     const uncompletedHabits = [];
     const createdNotifications = [];
+    let hasNewNotification = false;
 
     for (const habit of dailyHabits) {
       // Find if they have checked in today
@@ -177,10 +188,17 @@ exports.getUncompletedHabitsNotifications = async (req, res) => {
             isRead: false
           });
           await notification.save();
+          hasNewNotification = true;
+          emitToUser(req.user._id, 'notification:new', notification);
         }
 
         createdNotifications.push(notification);
       }
+    }
+
+    if (hasNewNotification) {
+      await clearUserCache('notifications', req.user._id);
+      await emitUnreadCount(req.user._id);
     }
 
     return res.status(200).json({
@@ -415,8 +433,14 @@ exports.getUncompletedTasksNotifications = async (req, res) => {
             });
             await notif.save();
             createdNotifications.push(notif);
+            emitToUser(userId, 'notification:new', notif);
           }
         }
+      }
+
+      if (createdNotifications.length > 0) {
+        await clearUserCache('notifications', userId);
+        await emitUnreadCount(userId);
       }
     }
 
@@ -480,6 +504,10 @@ exports.deleteNotification = async (req, res) => {
     notification.deletedAt = new Date();
     await notification.save();
     await clearUserCache('notifications', req.user._id);
+    await emitNotificationUpdated(req.user._id, {
+      action: 'deleted',
+      notificationId: notification._id
+    });
 
     return res.status(200).json({
       success: true,
@@ -520,6 +548,11 @@ exports.restoreNotification = async (req, res) => {
     notification.deletedAt = null;
     await notification.save();
     await clearUserCache('notifications', req.user._id);
+    await emitNotificationUpdated(req.user._id, {
+      action: 'restored',
+      notificationId: notification._id,
+      notification
+    });
 
     return res.status(200).json({
       success: true,

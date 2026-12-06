@@ -65,6 +65,30 @@ test('Cache utility handles offline Redis gracefully', async () => {
   await assert.doesNotReject(() => clearUserCache('tasks', 'user1'));
 });
 
+test('Socket.IO module initializes cleanly and handles unauthenticated connections', async () => {
+  const { initSocket, emitToUser, emitTaskDeadlines } = require('../utils/socket');
+
+  // Safe no-ops before initialization
+  assert.doesNotThrow(() => emitToUser('user1', 'notification:new', { title: 'test' }));
+  assert.doesNotThrow(() => emitTaskDeadlines('user1', { overdue: [], approaching: [] }));
+
+  const app = require('../app');
+  const server = http.createServer(app);
+  const io = initSocket(server, app.get('corsOptions'));
+  assert.ok(io, 'Socket.IO server should initialize');
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  try {
+    // Socket.IO polling handshake endpoint should be reachable
+    const res = await fetch(`http://127.0.0.1:${port}/socket.io/?EIO=4&transport=polling`);
+    assert.equal(res.status, 200);
+  } finally {
+    await new Promise((resolve) => io.close(resolve));
+  }
+});
+
 test('Express app serves /health and protects /tasks with auth middleware', async () => {
   const app = require('../app');
   const server = http.createServer(app);
