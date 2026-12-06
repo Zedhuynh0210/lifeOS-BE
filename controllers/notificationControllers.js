@@ -104,6 +104,47 @@ exports.markAsRead = async (req, res) => {
   }
 };
 
+// Mark a single notification as unread
+exports.markAsUnread = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const notification = await Notification.findOneAndUpdate(
+      { _id: id, userId: req.user._id, status: { $ne: 'DELETED' } },
+      { isRead: false },
+      { new: true }
+    );
+
+    if (!notification) {
+      return res.status(404).json({
+        success: false,
+        message: 'Notification not found.'
+      });
+    }
+
+    await clearUserCache('notifications', req.user._id);
+    await emitNotificationUpdated(req.user._id, {
+      action: 'unread',
+      notificationId: notification._id,
+      notification
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Notification marked as unread.',
+      data: notification
+    });
+
+  } catch (error) {
+    console.error('Mark notification as unread error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while marking notification as unread.',
+      error: error.message
+    });
+  }
+};
+
 // Mark all unread notifications of the user as read
 exports.markAllAsRead = async (req, res) => {
   try {

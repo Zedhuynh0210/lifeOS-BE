@@ -411,6 +411,46 @@ router.put('/:id/read', authenticateToken, notificationController.markAsRead);
 
 /**
  * @swagger
+ * /notifications/{id}/unread:
+ *   put:
+ *     summary: Mark a single notification as unread
+ *     tags: [Notifications]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: The MongoDB ID of the notification to mark as unread
+ *     responses:
+ *       200:
+ *         description: Notification marked as unread successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Notification marked as unread.
+ *                 data:
+ *                   $ref: '#/components/schemas/Notification'
+ *       401:
+ *         description: Access denied or invalid token
+ *       404:
+ *         description: Notification not found or not owned by user
+ *       500:
+ *         description: Server error
+ */
+router.put('/:id/unread', authenticateToken, notificationController.markAsUnread);
+
+/**
+ * @swagger
  * /notifications/{id}:
  *   delete:
  *     summary: Soft delete a notification by ID
