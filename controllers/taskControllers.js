@@ -889,18 +889,22 @@ exports.getTasksDashboard = async (req, res) => {
     const totalTasks = tasks.length;
     const completionRate = totalTasks > 0 ? Math.round((completedCount / totalTasks) * 100) : 0;
 
-    // 2. Fetch 5 upcoming tasks (not DONE, not DELETED, sorted by deadline ascending)
+    // 2. Fetch 5 upcoming tasks (not DONE, not DELETED, deadline >= now, sorted by deadline ascending)
     const upcomingTasks = await Task.find({
       userId,
       status: { $nin: ['DONE', 'DELETED'] },
-      deadline: { $ne: null }
+      deadline: { $gte: now }
     })
       .sort({ deadline: 1 })
       .limit(5);
 
-    // 3. Fetch 5 recently updated tasks (excluding soft-deleted)
-    const recentTasks = await Task.find({ userId, status: { $ne: 'DELETED' } })
-      .sort({ updatedAt: -1 })
+    // 3. Fetch 5 recent tasks with deadline < now (excluding soft-deleted, sorted by most recent deadline)
+    const recentTasks = await Task.find({
+      userId,
+      status: { $ne: 'DELETED' },
+      deadline: { $ne: null, $lt: now }
+    })
+      .sort({ deadline: -1 })
       .limit(5);
 
     // 4. Calculate task completions in the last 7 days
@@ -975,6 +979,7 @@ exports.getTasksDashboard = async (req, res) => {
           title: t.title,
           priority: t.priority,
           status: t.status,
+          deadline: t.deadline,
           updatedAt: t.updatedAt
         })),
         weeklyCompletions

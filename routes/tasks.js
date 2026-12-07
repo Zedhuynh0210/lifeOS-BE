@@ -381,6 +381,8 @@ router.get('/analytics', authenticateToken, taskController.getTaskAnalytics);
  *                             type: string
  *                           status:
  *                             type: string
+ *                           deadline:
+ *                             type: string
  *                           updatedAt:
  *                             type: string
  *                     weeklyCompletions:
