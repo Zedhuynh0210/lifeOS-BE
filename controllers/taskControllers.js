@@ -9,6 +9,26 @@ const triggerRealtimeDeadlineSync = (userId) => {
   });
 };
 
+const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+const parseVietnamDayStart = (input) => {
+  if (typeof input === 'string' && DATE_ONLY_REGEX.test(input.trim())) {
+    return new Date(`${input.trim()}T00:00:00.000+07:00`);
+  }
+  return new Date(input);
+};
+
+const parseVietnamDayEnd = (input) => {
+  if (typeof input === 'string' && DATE_ONLY_REGEX.test(input.trim())) {
+    return new Date(`${input.trim()}T23:59:59.999+07:00`);
+  }
+  return new Date(input);
+};
+
+const formatVietnamDateKey = (date) => {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).format(date);
+};
+
 // Create a new task
 exports.createTask = async (req, res) => {
   try {
@@ -408,6 +428,43 @@ exports.getTasks = async (req, res) => {
     if (req.query.tags) {
       const tagsArray = req.query.tags.split(',').map(t => t.trim());
       filter.tags = { $in: tagsArray };
+    }
+
+    // Filter by deadline: noDeadline, specific date (YYYY-MM-DD), or startDate/endDate range
+    if (req.query.noDeadline === 'true') {
+      filter.deadline = null;
+    } else if (req.query.date) {
+      const startOfDay = parseVietnamDayStart(req.query.date);
+      const endOfDay = parseVietnamDayEnd(req.query.date);
+      if (isNaN(startOfDay.getTime()) || isNaN(endOfDay.getTime())) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid date format. Use YYYY-MM-DD.'
+        });
+      }
+      filter.deadline = { $gte: startOfDay, $lte: endOfDay };
+    } else if (req.query.startDate || req.query.endDate) {
+      filter.deadline = {};
+      if (req.query.startDate) {
+        const start = parseVietnamDayStart(req.query.startDate);
+        if (isNaN(start.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid startDate format. Use YYYY-MM-DD.'
+          });
+        }
+        filter.deadline.$gte = start;
+      }
+      if (req.query.endDate) {
+        const end = parseVietnamDayEnd(req.query.endDate);
+        if (isNaN(end.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid endDate format. Use YYYY-MM-DD.'
+          });
+        }
+        filter.deadline.$lte = end;
+      }
     }
 
     // Search query in title or description
@@ -997,6 +1054,110 @@ exports.getTasksDashboard = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while fetching tasks dashboard.',
+      error: error.message
+    });
+  }
+};
+
+// GET /tasks/calendar (Monthly summary of tasks grouped by deadline date in Vietnam timezone)
+exports.getTasksCalendar = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const now = new Date();
+    const todayVNParts = formatVietnamDateKey(now).split('-');
+    const defaultYear = parseInt(todayVNParts[0], 10);
+    const defaultMonth = parseInt(todayVNParts[1], 10);
+
+    const month = req.query.month !== undefined ? parseInt(req.query.month, 10) : defaultMonth;
+    const year = req.query.year !== undefined ? parseInt(req.query.year, 10) : defaultYear;
+
+    if (isNaN(month) || month < 1 || month > 12) {
+      return res.status(400).json({
+        success: false,
+        message: 'Month must be an integer between 1 and 12.'
+      });
+    }
+    if (isNaN(year) || year < 1970 || year > 2100) {
+      return res.status(400).json({
+        success: false,
+        message: 'Year must be a valid 4-digit year.'
+      });
+    }
+
+    const monthPadded = String(month).padStart(2, '0');
+    const cacheKey = `tasks:${userId}:calendar:${year}-${monthPadded}`;
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
+    const lastDayOfMonth = new Date(year, month, 0).getDate();
+    const startOfMonth = new Date(`${year}-${monthPadded}-01T00:00:00.000+07:00`);
+    const endOfMonth = new Date(`${year}-${monthPadded}-${String(lastDayOfMonth).padStart(2, '0')}T23:59:59.999+07:00`);
+
+    const [tasks, noDeadlineCount] = await Promise.all([
+      Task.find({
+        userId,
+        status: { $ne: 'DELETED' },
+        deadline: { $gte: startOfMonth, $lte: endOfMonth }
+      }).select('status deadline priority'),
+      Task.countDocuments({
+        userId,
+        status: { $ne: 'DELETED' },
+        deadline: null
+      })
+    ]);
+
+    const days = {};
+
+    tasks.forEach((task) => {
+      const dateKey = formatVietnamDateKey(task.deadline);
+      if (!days[dateKey]) {
+        days[dateKey] = {
+          total: 0,
+          todo: 0,
+          inProgress: 0,
+          inReview: 0,
+          done: 0,
+          overdue: 0
+        };
+      }
+
+      const summary = days[dateKey];
+      summary.total++;
+
+      if (task.status === 'TODO') {
+        summary.todo++;
+        if (task.deadline < now) summary.overdue++;
+      } else if (task.status === 'IN_PROGRESS') {
+        summary.inProgress++;
+        if (task.deadline < now) summary.overdue++;
+      } else if (task.status === 'IN_REVIEW') {
+        summary.inReview++;
+        if (task.deadline < now) summary.overdue++;
+      } else if (task.status === 'DONE') {
+        summary.done++;
+      }
+    });
+
+    const responseData = {
+      success: true,
+      data: {
+        month,
+        year,
+        noDeadlineCount,
+        days
+      }
+    };
+    await setCache(cacheKey, responseData, 60);
+
+    return res.status(200).json(responseData);
+
+  } catch (error) {
+    console.error('Get tasks calendar error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while fetching tasks calendar.',
       error: error.message
     });
   }
