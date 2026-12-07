@@ -898,13 +898,16 @@ exports.getTasksDashboard = async (req, res) => {
       .sort({ deadline: 1 })
       .limit(5);
 
-    // 3. Fetch 5 recent tasks with deadline < now (excluding soft-deleted, sorted by most recent deadline)
+    // 3. Fetch 5 recent tasks (DONE or deadline < now, excluding soft-deleted, sorted by most recently updated)
     const recentTasks = await Task.find({
       userId,
       status: { $ne: 'DELETED' },
-      deadline: { $ne: null, $lt: now }
+      $or: [
+        { status: 'DONE' },
+        { deadline: { $ne: null, $lt: now } }
+      ]
     })
-      .sort({ deadline: -1 })
+      .sort({ updatedAt: -1 })
       .limit(5);
 
     // 4. Calculate task completions in the last 7 days
