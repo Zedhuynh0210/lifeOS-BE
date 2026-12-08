@@ -35,6 +35,10 @@ const noteSchema = new mongoose.Schema({
     ref: 'NoteFolder',
     default: null
   },
+  date: {
+    type: Date,
+    default: Date.now
+  },
   tags: {
     type: [String],
     default: []

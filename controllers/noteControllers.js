@@ -5,10 +5,26 @@ const NoteFolder = require('../models/NoteFolder');
 const { cloudinary, isCloudinaryConfigured } = require('../config/cloudinary');
 const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
 
+const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+const parseVietnamDayStart = (input) => {
+  if (typeof input === 'string' && DATE_ONLY_REGEX.test(input.trim())) {
+    return new Date(`${input.trim()}T00:00:00.000+07:00`);
+  }
+  return new Date(input);
+};
+
+const parseVietnamDayEnd = (input) => {
+  if (typeof input === 'string' && DATE_ONLY_REGEX.test(input.trim())) {
+    return new Date(`${input.trim()}T23:59:59.999+07:00`);
+  }
+  return new Date(input);
+};
+
 // Create a new note
 exports.createNote = async (req, res) => {
   try {
-    const { title, content, folderId, tags, attachments, isPinned, isArchived } = req.body;
+    const { title, content, folderId, date, tags, attachments, isPinned, isArchived } = req.body;
 
     // Validate title (required)
     if (!title || title.trim() === '') {
@@ -16,6 +32,19 @@ exports.createNote = async (req, res) => {
         success: false,
         message: 'Title is required.'
       });
+    }
+
+    // Validate date if provided
+    let parsedDate = new Date();
+    if (date !== undefined && date !== null && date !== '') {
+      const candidate = parseVietnamDayStart(date);
+      if (isNaN(candidate.getTime())) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid date format.'
+        });
+      }
+      parsedDate = candidate;
     }
 
     // Validate folderId if provided
@@ -35,6 +64,7 @@ exports.createNote = async (req, res) => {
       title: title.trim(),
       content: content || '',
       folderId: folderId || null,
+      date: parsedDate,
       tags: Array.isArray(tags) ? tags : [],
       attachments: Array.isArray(attachments) ? attachments : [],
       isPinned: isPinned !== undefined ? !!isPinned : false,
@@ -185,6 +215,41 @@ exports.getNotes = async (req, res) => {
       filter.tags = { $in: tagsArray };
     }
 
+    // Filter by date (YYYY-MM-DD) or startDate/endDate range
+    if (req.query.date) {
+      const startOfDay = parseVietnamDayStart(req.query.date);
+      const endOfDay = parseVietnamDayEnd(req.query.date);
+      if (isNaN(startOfDay.getTime()) || isNaN(endOfDay.getTime())) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid date format. Use YYYY-MM-DD.'
+        });
+      }
+      filter.date = { $gte: startOfDay, $lte: endOfDay };
+    } else if (req.query.startDate || req.query.endDate) {
+      filter.date = {};
+      if (req.query.startDate) {
+        const start = parseVietnamDayStart(req.query.startDate);
+        if (isNaN(start.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid startDate format. Use YYYY-MM-DD.'
+          });
+        }
+        filter.date.$gte = start;
+      }
+      if (req.query.endDate) {
+        const end = parseVietnamDayEnd(req.query.endDate);
+        if (isNaN(end.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid endDate format. Use YYYY-MM-DD.'
+          });
+        }
+        filter.date.$lte = end;
+      }
+    }
+
     // Search by title or content
     if (req.query.search) {
       const searchRegex = new RegExp(req.query.search, 'i');
@@ -268,7 +333,7 @@ exports.getNoteById = async (req, res) => {
 exports.updateNote = async (req, res) => {
   try {
     const { id } = req.params;
-    const { title, content, folderId, tags, isPinned, isArchived } = req.body;
+    const { title, content, folderId, date, tags, isPinned, isArchived } = req.body;
 
     const note = await Note.findOne({ _id: id, userId: req.user._id });
     if (!note) {
@@ -309,6 +374,21 @@ exports.updateNote = async (req, res) => {
           });
         }
         note.folderId = folderId;
+      }
+    }
+
+    if (date !== undefined) {
+      if (date === null || date === '') {
+        note.date = null;
+      } else {
+        const candidate = parseVietnamDayStart(date);
+        if (isNaN(candidate.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid date format.'
+          });
+        }
+        note.date = candidate;
       }
     }
 

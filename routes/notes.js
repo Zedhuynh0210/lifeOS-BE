@@ -37,6 +37,11 @@ const uploadAttachment = require('../middleware/uploadAttachment');
  *           type: string
  *           nullable: true
  *           description: The ID of the folder this note belongs to
+ *         date:
+ *           type: string
+ *           format: date-time
+ *           nullable: true
+ *           description: The date associated with this note
  *         tags:
  *           type: array
  *           items:
@@ -100,6 +105,11 @@ const uploadAttachment = require('../middleware/uploadAttachment');
  *                 type: string
  *                 nullable: true
  *                 example: 6a4f303f8f889a6f69724c8f
+ *               date:
+ *                 type: string
+ *                 format: date-time
+ *                 example: "2026-12-08"
+ *                 description: Optional date for the note (YYYY-MM-DD or ISO date-time). Defaults to current time.
  *               tags:
  *                 type: array
  *                 items:
@@ -186,6 +196,24 @@ router.post('/', authenticateToken, noteController.createNote);
  *         schema:
  *           type: string
  *         description: Case-insensitive search inside title or content
+ *       - in: query
+ *         name: date
+ *         schema:
+ *           type: string
+ *           example: "2026-12-08"
+ *         description: Filter notes by exact date (YYYY-MM-DD, Vietnam timezone)
+ *       - in: query
+ *         name: startDate
+ *         schema:
+ *           type: string
+ *           example: "2026-12-01"
+ *         description: Filter notes with date on or after this date (YYYY-MM-DD)
+ *       - in: query
+ *         name: endDate
+ *         schema:
+ *           type: string
+ *           example: "2026-12-08"
+ *         description: Filter notes with date on or before this date (YYYY-MM-DD)
  *       - in: query
  *         name: page
  *         schema:
@@ -357,6 +385,12 @@ router.get('/:id', authenticateToken, noteController.getNoteById);
  *                 type: string
  *                 nullable: true
  *                 example: 6a4f303f8f889a6f69724c8f
+ *               date:
+ *                 type: string
+ *                 format: date-time
+ *                 nullable: true
+ *                 example: "2026-12-08"
+ *                 description: Updated date for the note (YYYY-MM-DD or ISO date-time, or null to clear)
  *               tags:
  *                 type: array
  *                 items:
