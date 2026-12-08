@@ -3,6 +3,8 @@ const Habit = require('../models/Habit');
 const HabitLog = require('../models/HabitLog');
 const Note = require('../models/Note');
 const NoteFolder = require('../models/NoteFolder');
+const Expense = require('../models/Expense');
+const Category = require('../models/Category');
 const { getCache, setCache } = require('../utils/cache');
 
 const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -26,6 +28,11 @@ const createEmptyDayEntry = (activeDailyHabitsCount) => ({
   },
   notes: {
     total: 0
+  },
+  expenses: {
+    count: 0,
+    totalIncome: 0,
+    totalExpense: 0
   }
 });
 
@@ -65,7 +72,7 @@ exports.getMonthlyCalendar = async (req, res) => {
     const startOfMonth = new Date(`${year}-${monthPadded}-01T00:00:00.000+07:00`);
     const endOfMonth = new Date(`${year}-${monthPadded}-${String(lastDayOfMonth).padStart(2, '0')}T23:59:59.999+07:00`);
 
-    const [tasks, noDeadlineTasksCount, activeHabits, habitLogs, notes, totalNoteFolders] = await Promise.all([
+    const [tasks, noDeadlineTasksCount, activeHabits, habitLogs, notes, totalNoteFolders, expenses] = await Promise.all([
       Task.find({
         userId,
         status: { $ne: 'DELETED' },
@@ -94,7 +101,12 @@ exports.getMonthlyCalendar = async (req, res) => {
       NoteFolder.countDocuments({
         userId,
         status: { $ne: 'DELETED' }
-      })
+      }),
+      Expense.find({
+        userId,
+        status: { $ne: 'DELETED' },
+        transactionDate: { $gte: startOfMonth, $lte: endOfMonth }
+      }).select('amount type transactionDate')
     ]);
 
     const activeDailyHabitsCount = activeHabits.filter((h) => h.frequency === 'DAILY').length;
@@ -148,6 +160,19 @@ exports.getMonthlyCalendar = async (req, res) => {
       const dateKey = formatVietnamDateKey(note.date);
       const entry = ensureDay(dateKey);
       entry.notes.total++;
+    });
+
+    // Aggregate expenses by transactionDate
+    expenses.forEach((expense) => {
+      if (!expense.transactionDate) return;
+      const dateKey = formatVietnamDateKey(expense.transactionDate);
+      const entry = ensureDay(dateKey);
+      entry.expenses.count++;
+      if (expense.type === 'INCOME') {
+        entry.expenses.totalIncome += expense.amount || 0;
+      } else if (expense.type === 'EXPENSE') {
+        entry.expenses.totalExpense += expense.amount || 0;
+      }
     });
 
     const responseData = {
@@ -206,7 +231,7 @@ exports.getDayDetails = async (req, res) => {
       return res.status(200).json(cached);
     }
 
-    const [tasks, habits, habitLogs, notes, noteFolders] = await Promise.all([
+    const [tasks, habits, habitLogs, notes, noteFolders, expenses, categories] = await Promise.all([
       Task.find({
         userId,
         status: { $ne: 'DELETED' },
@@ -232,6 +257,17 @@ exports.getDayDetails = async (req, res) => {
       NoteFolder.find({
         userId,
         status: { $ne: 'DELETED' }
+      }).sort({ name: 1 }),
+      Expense.find({
+        userId,
+        status: { $ne: 'DELETED' },
+        transactionDate: { $gte: startOfDay, $lte: endOfDay }
+      })
+        .sort({ transactionDate: -1, createdAt: -1 })
+        .populate('categoryId', 'name icon color type'),
+      Category.find({
+        userId,
+        status: { $ne: 'DELETED' }
       }).sort({ name: 1 })
     ]);
 
@@ -250,6 +286,16 @@ exports.getDayDetails = async (req, res) => {
       };
     });
 
+    let totalIncome = 0;
+    let totalExpense = 0;
+    expenses.forEach((expense) => {
+      if (expense.type === 'INCOME') {
+        totalIncome += expense.amount || 0;
+      } else if (expense.type === 'EXPENSE') {
+        totalExpense += expense.amount || 0;
+      }
+    });
+
     const responseData = {
       success: true,
       data: {
@@ -258,12 +304,18 @@ exports.getDayDetails = async (req, res) => {
           tasksCount: tasks.length,
           habitsTotal: habitsWithStatus.length,
           habitsCompleted: habitsWithStatus.filter((h) => h.isCheckedIn).length,
-          notesCount: notes.length
+          notesCount: notes.length,
+          expensesCount: expenses.length,
+          totalIncome,
+          totalExpense,
+          balance: totalIncome - totalExpense
         },
         tasks,
         habits: habitsWithStatus,
         notes,
-        noteFolders
+        noteFolders,
+        expenses,
+        categories
       }
     };
     await setCache(cacheKey, responseData, 30);

@@ -135,7 +135,7 @@ function buildItemKey(resource, id) {
   return `${resource}:${id}`;
 }
 
-const CALENDAR_LINKED_RESOURCES = new Set(['tasks', 'habits', 'notes', 'note-folders']);
+const CALENDAR_LINKED_RESOURCES = new Set(['tasks', 'habits', 'notes', 'note-folders', 'expenses', 'categories']);
 
 /**
  * Clear all cache entries for a specific resource and user.

@@ -7,15 +7,15 @@ const { authenticateToken } = require('../middleware/auth');
  * @swagger
  * tags:
  *   name: Calendar
- *   description: Unified master calendar aggregating Tasks, Habits, and Notes by date
+ *   description: Unified master calendar aggregating Tasks, Habits, Notes, and Expenses by date
  */
 
 /**
  * @swagger
  * /calendar:
  *   get:
- *     summary: Get unified monthly calendar summary for Tasks, Habits, and Notes
- *     description: Returns daily counts for Tasks (total, todo, inProgress, inReview, done, overdue), Habits (completed vs totalDaily), and Notes (total) across the requested month and year (Vietnam timezone).
+ *     summary: Get unified monthly calendar summary for Tasks, Habits, Notes, and Expenses
+ *     description: Returns daily counts for Tasks (total, todo, inProgress, inReview, done, overdue), Habits (completed vs totalDaily), Notes (total), and Expenses (count, totalIncome, totalExpense) across the requested month and year (Vietnam timezone).
  *     tags: [Calendar]
  *     security:
  *       - bearerAuth: []
@@ -98,6 +98,15 @@ const { authenticateToken } = require('../middleware/auth');
  *                             properties:
  *                               total:
  *                                 type: integer
+ *                           expenses:
+ *                             type: object
+ *                             properties:
+ *                               count:
+ *                                 type: integer
+ *                               totalIncome:
+ *                                 type: number
+ *                               totalExpense:
+ *                                 type: number
  *       400:
  *         description: Invalid month or year parameter
  *       401:
@@ -111,7 +120,7 @@ router.get('/', authenticateToken, calendarController.getMonthlyCalendar);
  * @swagger
  * /calendar/day:
  *   get:
- *     summary: Get all Tasks, Habits (with check-in status), Notes, and NoteFolders for a specific day
+ *     summary: Get all Tasks, Habits (with check-in status), Notes, NoteFolders, Expenses, and Categories for a specific day
  *     tags: [Calendar]
  *     security:
  *       - bearerAuth: []
@@ -150,6 +159,14 @@ router.get('/', authenticateToken, calendarController.getMonthlyCalendar);
  *                           type: integer
  *                         notesCount:
  *                           type: integer
+ *                         expensesCount:
+ *                           type: integer
+ *                         totalIncome:
+ *                           type: number
+ *                         totalExpense:
+ *                           type: number
+ *                         balance:
+ *                           type: number
  *                     tasks:
  *                       type: array
  *                       items:
@@ -178,6 +195,14 @@ router.get('/', authenticateToken, calendarController.getMonthlyCalendar);
  *                       type: array
  *                       items:
  *                         $ref: '#/components/schemas/NoteFolder'
+ *                     expenses:
+ *                       type: array
+ *                       items:
+ *                         $ref: '#/components/schemas/Expense'
+ *                     categories:
+ *                       type: array
+ *                       items:
+ *                         $ref: '#/components/schemas/Category'
  *       400:
  *         description: Invalid date format
  *       401:
