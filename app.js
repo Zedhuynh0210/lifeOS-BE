@@ -37,6 +37,7 @@ var notesRouter = require('./routes/notes');
 var noteFoldersRouter = require('./routes/noteFolders');
 var categoriesRouter = require('./routes/categories');
 var expensesRouter = require('./routes/expenses');
+var calendarRouter = require('./routes/calendar');
 
 var app = express();
 
@@ -133,6 +134,7 @@ app.use('/notes', notesRouter);
 app.use('/note-folders', noteFoldersRouter);
 app.use('/categories', categoriesRouter);
 app.use('/expenses', expensesRouter);
+app.use('/calendar', calendarRouter);
 
 // Disable caching for Swagger UI assets to prevent 304 browser cache issues
 app.use((req, res, next) => {

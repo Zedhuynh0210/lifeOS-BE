@@ -135,6 +135,8 @@ function buildItemKey(resource, id) {
   return `${resource}:${id}`;
 }
 
+const CALENDAR_LINKED_RESOURCES = new Set(['tasks', 'habits', 'notes', 'note-folders']);
+
 /**
  * Clear all cache entries for a specific resource and user.
  * @param {string} resource - e.g. 'tasks', 'categories', 'expenses', etc.
@@ -143,6 +145,9 @@ function buildItemKey(resource, id) {
 async function clearUserCache(resource, userId) {
   if (!userId) return;
   await deleteCachePattern(`${resource}:${userId}:*`);
+  if (CALENDAR_LINKED_RESOURCES.has(resource)) {
+    await deleteCachePattern(`calendar:${userId}:*`);
+  }
 }
 
 module.exports = {

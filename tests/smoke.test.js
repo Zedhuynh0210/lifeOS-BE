@@ -25,6 +25,7 @@ test('All Mongoose models load cleanly', () => {
 
 test('All controllers load cleanly without hard-delete handlers', () => {
   const controllers = [
+    'calendarControllers',
     'categoryControllers',
     'expenseControllers',
     'habitControllers',

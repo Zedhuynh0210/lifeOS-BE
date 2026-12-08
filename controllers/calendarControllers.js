@@ -1,0 +1,281 @@
+const Task = require('../models/Task');
+const Habit = require('../models/Habit');
+const HabitLog = require('../models/HabitLog');
+const Note = require('../models/Note');
+const NoteFolder = require('../models/NoteFolder');
+const { getCache, setCache } = require('../utils/cache');
+
+const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+const formatVietnamDateKey = (date) => {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).format(date);
+};
+
+const createEmptyDayEntry = (activeDailyHabitsCount) => ({
+  tasks: {
+    total: 0,
+    todo: 0,
+    inProgress: 0,
+    inReview: 0,
+    done: 0,
+    overdue: 0
+  },
+  habits: {
+    completed: 0,
+    totalDaily: activeDailyHabitsCount
+  },
+  notes: {
+    total: 0
+  }
+});
+
+// GET /calendar?month=12&year=2026
+exports.getMonthlyCalendar = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const now = new Date();
+    const todayVNParts = formatVietnamDateKey(now).split('-');
+    const defaultYear = parseInt(todayVNParts[0], 10);
+    const defaultMonth = parseInt(todayVNParts[1], 10);
+
+    const month = req.query.month !== undefined ? parseInt(req.query.month, 10) : defaultMonth;
+    const year = req.query.year !== undefined ? parseInt(req.query.year, 10) : defaultYear;
+
+    if (isNaN(month) || month < 1 || month > 12) {
+      return res.status(400).json({
+        success: false,
+        message: 'Month must be an integer between 1 and 12.'
+      });
+    }
+    if (isNaN(year) || year < 1970 || year > 2100) {
+      return res.status(400).json({
+        success: false,
+        message: 'Year must be a valid 4-digit year.'
+      });
+    }
+
+    const monthPadded = String(month).padStart(2, '0');
+    const cacheKey = `calendar:${userId}:month:${year}-${monthPadded}`;
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
+    const lastDayOfMonth = new Date(year, month, 0).getDate();
+    const startOfMonth = new Date(`${year}-${monthPadded}-01T00:00:00.000+07:00`);
+    const endOfMonth = new Date(`${year}-${monthPadded}-${String(lastDayOfMonth).padStart(2, '0')}T23:59:59.999+07:00`);
+
+    const [tasks, noDeadlineTasksCount, activeHabits, habitLogs, notes, totalNoteFolders] = await Promise.all([
+      Task.find({
+        userId,
+        status: { $ne: 'DELETED' },
+        deadline: { $gte: startOfMonth, $lte: endOfMonth }
+      }).select('status deadline'),
+      Task.countDocuments({
+        userId,
+        status: { $ne: 'DELETED' },
+        deadline: null
+      }),
+      Habit.find({
+        userId,
+        isActive: true,
+        status: { $ne: 'DELETED' }
+      }).select('_id frequency'),
+      HabitLog.find({
+        userId,
+        checkinDate: { $gte: startOfMonth, $lte: endOfMonth }
+      }).select('habitId checkinDate'),
+      Note.find({
+        userId,
+        status: { $ne: 'DELETED' },
+        isArchived: false,
+        date: { $gte: startOfMonth, $lte: endOfMonth }
+      }).select('date'),
+      NoteFolder.countDocuments({
+        userId,
+        status: { $ne: 'DELETED' }
+      })
+    ]);
+
+    const activeDailyHabitsCount = activeHabits.filter((h) => h.frequency === 'DAILY').length;
+    const days = {};
+
+    const ensureDay = (dateKey) => {
+      if (!days[dateKey]) {
+        days[dateKey] = createEmptyDayEntry(activeDailyHabitsCount);
+      }
+      return days[dateKey];
+    };
+
+    // Aggregate tasks by deadline date
+    tasks.forEach((task) => {
+      const dateKey = formatVietnamDateKey(task.deadline);
+      const entry = ensureDay(dateKey);
+      entry.tasks.total++;
+
+      if (task.status === 'TODO') {
+        entry.tasks.todo++;
+        if (task.deadline < now) entry.tasks.overdue++;
+      } else if (task.status === 'IN_PROGRESS') {
+        entry.tasks.inProgress++;
+        if (task.deadline < now) entry.tasks.overdue++;
+      } else if (task.status === 'IN_REVIEW') {
+        entry.tasks.inReview++;
+        if (task.deadline < now) entry.tasks.overdue++;
+      } else if (task.status === 'DONE') {
+        entry.tasks.done++;
+      }
+    });
+
+    // Aggregate habit check-ins by checkinDate (unique habitIds per day)
+    const habitCheckinsByDay = {};
+    habitLogs.forEach((log) => {
+      const dateKey = formatVietnamDateKey(log.checkinDate);
+      if (!habitCheckinsByDay[dateKey]) {
+        habitCheckinsByDay[dateKey] = new Set();
+      }
+      habitCheckinsByDay[dateKey].add(log.habitId.toString());
+    });
+
+    Object.entries(habitCheckinsByDay).forEach(([dateKey, habitSet]) => {
+      const entry = ensureDay(dateKey);
+      entry.habits.completed = habitSet.size;
+    });
+
+    // Aggregate notes by note.date
+    notes.forEach((note) => {
+      if (!note.date) return;
+      const dateKey = formatVietnamDateKey(note.date);
+      const entry = ensureDay(dateKey);
+      entry.notes.total++;
+    });
+
+    const responseData = {
+      success: true,
+      data: {
+        month,
+        year,
+        noDeadlineTasksCount,
+        activeHabitsCount: activeHabits.length,
+        activeDailyHabitsCount,
+        totalNoteFolders,
+        days
+      }
+    };
+    await setCache(cacheKey, responseData, 60);
+
+    return res.status(200).json(responseData);
+
+  } catch (error) {
+    console.error('Get monthly calendar error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while fetching monthly calendar.',
+      error: error.message
+    });
+  }
+};
+
+// GET /calendar/day?date=YYYY-MM-DD
+exports.getDayDetails = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const now = new Date();
+    const dateKey = req.query.date ? String(req.query.date).trim() : formatVietnamDateKey(now);
+
+    if (!DATE_ONLY_REGEX.test(dateKey)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid date format. Use YYYY-MM-DD.'
+      });
+    }
+
+    const startOfDay = new Date(`${dateKey}T00:00:00.000+07:00`);
+    const endOfDay = new Date(`${dateKey}T23:59:59.999+07:00`);
+
+    if (isNaN(startOfDay.getTime()) || isNaN(endOfDay.getTime())) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid date value.'
+      });
+    }
+
+    const cacheKey = `calendar:${userId}:day:${dateKey}`;
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
+    const [tasks, habits, habitLogs, notes, noteFolders] = await Promise.all([
+      Task.find({
+        userId,
+        status: { $ne: 'DELETED' },
+        deadline: { $gte: startOfDay, $lte: endOfDay }
+      }).sort({ deadline: 1, createdAt: -1 }),
+      Habit.find({
+        userId,
+        isActive: true,
+        status: { $ne: 'DELETED' }
+      }).sort({ createdAt: -1 }),
+      HabitLog.find({
+        userId,
+        checkinDate: { $gte: startOfDay, $lte: endOfDay }
+      }).select('habitId checkinDate completedAt'),
+      Note.find({
+        userId,
+        status: { $ne: 'DELETED' },
+        isArchived: false,
+        date: { $gte: startOfDay, $lte: endOfDay }
+      })
+        .sort({ isPinned: -1, updatedAt: -1 })
+        .populate('folderId', 'name color'),
+      NoteFolder.find({
+        userId,
+        status: { $ne: 'DELETED' }
+      }).sort({ name: 1 })
+    ]);
+
+    const checkedInMap = new Map();
+    habitLogs.forEach((log) => {
+      checkedInMap.set(log.habitId.toString(), log);
+    });
+
+    const habitsWithStatus = habits.map((habit) => {
+      const log = checkedInMap.get(habit._id.toString());
+      return {
+        ...habit.toObject(),
+        isCheckedIn: Boolean(log),
+        checkinLogId: log ? log._id : null,
+        checkedInAt: log ? log.completedAt : null
+      };
+    });
+
+    const responseData = {
+      success: true,
+      data: {
+        date: dateKey,
+        summary: {
+          tasksCount: tasks.length,
+          habitsTotal: habitsWithStatus.length,
+          habitsCompleted: habitsWithStatus.filter((h) => h.isCheckedIn).length,
+          notesCount: notes.length
+        },
+        tasks,
+        habits: habitsWithStatus,
+        notes,
+        noteFolders
+      }
+    };
+    await setCache(cacheKey, responseData, 30);
+
+    return res.status(200).json(responseData);
+
+  } catch (error) {
+    console.error('Get calendar day details error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while fetching calendar day details.',
+      error: error.message
+    });
+  }
+};
