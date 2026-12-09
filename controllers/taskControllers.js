@@ -25,10 +25,6 @@ const parseVietnamDayEnd = (input) => {
   return new Date(input);
 };
 
-const formatVietnamDateKey = (date) => {
-  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).format(date);
-};
-
 // Create a new task
 exports.createTask = async (req, res) => {
   try {
@@ -1054,110 +1050,6 @@ exports.getTasksDashboard = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while fetching tasks dashboard.',
-      error: error.message
-    });
-  }
-};
-
-// GET /tasks/calendar (Monthly summary of tasks grouped by deadline date in Vietnam timezone)
-exports.getTasksCalendar = async (req, res) => {
-  try {
-    const userId = req.user._id;
-    const now = new Date();
-    const todayVNParts = formatVietnamDateKey(now).split('-');
-    const defaultYear = parseInt(todayVNParts[0], 10);
-    const defaultMonth = parseInt(todayVNParts[1], 10);
-
-    const month = req.query.month !== undefined ? parseInt(req.query.month, 10) : defaultMonth;
-    const year = req.query.year !== undefined ? parseInt(req.query.year, 10) : defaultYear;
-
-    if (isNaN(month) || month < 1 || month > 12) {
-      return res.status(400).json({
-        success: false,
-        message: 'Month must be an integer between 1 and 12.'
-      });
-    }
-    if (isNaN(year) || year < 1970 || year > 2100) {
-      return res.status(400).json({
-        success: false,
-        message: 'Year must be a valid 4-digit year.'
-      });
-    }
-
-    const monthPadded = String(month).padStart(2, '0');
-    const cacheKey = `tasks:${userId}:calendar:${year}-${monthPadded}`;
-    const cached = await getCache(cacheKey);
-    if (cached) {
-      return res.status(200).json(cached);
-    }
-
-    const lastDayOfMonth = new Date(year, month, 0).getDate();
-    const startOfMonth = new Date(`${year}-${monthPadded}-01T00:00:00.000+07:00`);
-    const endOfMonth = new Date(`${year}-${monthPadded}-${String(lastDayOfMonth).padStart(2, '0')}T23:59:59.999+07:00`);
-
-    const [tasks, noDeadlineCount] = await Promise.all([
-      Task.find({
-        userId,
-        status: { $ne: 'DELETED' },
-        deadline: { $gte: startOfMonth, $lte: endOfMonth }
-      }).select('status deadline priority'),
-      Task.countDocuments({
-        userId,
-        status: { $ne: 'DELETED' },
-        deadline: null
-      })
-    ]);
-
-    const days = {};
-
-    tasks.forEach((task) => {
-      const dateKey = formatVietnamDateKey(task.deadline);
-      if (!days[dateKey]) {
-        days[dateKey] = {
-          total: 0,
-          todo: 0,
-          inProgress: 0,
-          inReview: 0,
-          done: 0,
-          overdue: 0
-        };
-      }
-
-      const summary = days[dateKey];
-      summary.total++;
-
-      if (task.status === 'TODO') {
-        summary.todo++;
-        if (task.deadline < now) summary.overdue++;
-      } else if (task.status === 'IN_PROGRESS') {
-        summary.inProgress++;
-        if (task.deadline < now) summary.overdue++;
-      } else if (task.status === 'IN_REVIEW') {
-        summary.inReview++;
-        if (task.deadline < now) summary.overdue++;
-      } else if (task.status === 'DONE') {
-        summary.done++;
-      }
-    });
-
-    const responseData = {
-      success: true,
-      data: {
-        month,
-        year,
-        noDeadlineCount,
-        days
-      }
-    };
-    await setCache(cacheKey, responseData, 60);
-
-    return res.status(200).json(responseData);
-
-  } catch (error) {
-    console.error('Get tasks calendar error:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Server error while fetching tasks calendar.',
       error: error.message
     });
   }

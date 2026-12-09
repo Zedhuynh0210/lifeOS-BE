@@ -577,3 +577,121 @@ exports.archiveNote = async (req, res) => {
     });
   }
 };
+
+// PATCH /notes/move-folder (Move specific notes or all notes from one folder to another)
+exports.moveNotesToFolder = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const { noteIds, sourceFolderId, targetFolderId } = req.body;
+
+    if (targetFolderId === undefined) {
+      return res.status(400).json({
+        success: false,
+        message: 'targetFolderId is required (provide a folder ID or null to unassign from folder).'
+      });
+    }
+
+    const hasNoteIds = Array.isArray(noteIds) && noteIds.length > 0;
+    const hasSourceFolder = sourceFolderId !== undefined;
+
+    if (!hasNoteIds && !hasSourceFolder) {
+      return res.status(400).json({
+        success: false,
+        message: 'Either noteIds (non-empty array) or sourceFolderId must be provided.'
+      });
+    }
+
+    const normalizedTargetId =
+      targetFolderId === null || targetFolderId === '' || targetFolderId === 'null'
+        ? null
+        : targetFolderId;
+
+    const normalizedSourceId =
+      hasSourceFolder
+        ? (sourceFolderId === null || sourceFolderId === '' || sourceFolderId === 'null'
+            ? null
+            : sourceFolderId)
+        : undefined;
+
+    if (hasSourceFolder && !hasNoteIds && String(normalizedSourceId) === String(normalizedTargetId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Source folder and target folder cannot be the same.'
+      });
+    }
+
+    // Validate source folder if non-null
+    if (normalizedSourceId) {
+      const sourceFolder = await NoteFolder.findOne({
+        _id: normalizedSourceId,
+        userId,
+        status: { $ne: 'DELETED' }
+      });
+      if (!sourceFolder) {
+        return res.status(404).json({
+          success: false,
+          message: 'Source NoteFolder not found or access denied.'
+        });
+      }
+    }
+
+    // Validate target folder if non-null
+    let targetFolder = null;
+    if (normalizedTargetId) {
+      targetFolder = await NoteFolder.findOne({
+        _id: normalizedTargetId,
+        userId,
+        status: { $ne: 'DELETED' }
+      });
+      if (!targetFolder) {
+        return res.status(404).json({
+          success: false,
+          message: 'Target NoteFolder not found or access denied.'
+        });
+      }
+    }
+
+    const filter = {
+      userId,
+      status: { $ne: 'DELETED' }
+    };
+
+    if (hasNoteIds) {
+      filter._id = { $in: noteIds };
+    }
+    if (hasSourceFolder) {
+      filter.folderId = normalizedSourceId;
+    }
+
+    const result = await Note.updateMany(filter, {
+      $set: { folderId: normalizedTargetId }
+    });
+
+    await clearUserCache('notes', userId);
+    await clearUserCache('note-folders', userId);
+
+    const matchedCount = result.matchedCount ?? result.n ?? 0;
+    const modifiedCount = result.modifiedCount ?? result.nModified ?? 0;
+
+    return res.status(200).json({
+      success: true,
+      message: `Moved ${modifiedCount} note(s) successfully.`,
+      data: {
+        matchedCount,
+        modifiedCount,
+        targetFolderId: normalizedTargetId,
+        targetFolder: targetFolder
+          ? { _id: targetFolder._id, name: targetFolder.name, color: targetFolder.color }
+          : null
+      }
+    });
+
+  } catch (error) {
+    console.error('Move notes to folder error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while moving notes to folder.',
+      error: error.message
+    });
+  }
+};

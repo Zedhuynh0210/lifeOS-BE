@@ -263,6 +263,87 @@ router.get('/', authenticateToken, noteController.getNotes);
 
 /**
  * @swagger
+ * /notes/move-folder:
+ *   patch:
+ *     summary: Move one, multiple, or all notes from one NoteFolder to another
+ *     description: Provide `noteIds` to move specific notes, or `sourceFolderId` to move all active notes from a source folder, into `targetFolderId` (pass `null` to unassign notes from any folder).
+ *     tags: [Notes]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - targetFolderId
+ *             properties:
+ *               noteIds:
+ *                 type: array
+ *                 items:
+ *                   type: string
+ *                 description: Optional list of specific Note IDs to move
+ *                 example: ["6a4f303f8f889a6f69724c81", "6a4f303f8f889a6f69724c82"]
+ *               sourceFolderId:
+ *                 type: string
+ *                 nullable: true
+ *                 description: Optional source folder ID (moves all active notes in this folder if noteIds is omitted; pass null for uncategorized notes)
+ *                 example: "6a4f303f8f889a6f69724c8f"
+ *               targetFolderId:
+ *                 type: string
+ *                 nullable: true
+ *                 description: Destination folder ID (or null to move notes out of any folder)
+ *                 example: "6a4f303f8f889a6f69724c90"
+ *     responses:
+ *       200:
+ *         description: Notes moved successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Moved 2 note(s) successfully.
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     matchedCount:
+ *                       type: integer
+ *                       example: 2
+ *                     modifiedCount:
+ *                       type: integer
+ *                       example: 2
+ *                     targetFolderId:
+ *                       type: string
+ *                       nullable: true
+ *                     targetFolder:
+ *                       type: object
+ *                       nullable: true
+ *                       properties:
+ *                         _id:
+ *                           type: string
+ *                         name:
+ *                           type: string
+ *                         color:
+ *                           type: string
+ *       400:
+ *         description: Missing required parameters or source and target folders are identical
+ *       401:
+ *         description: Access denied or invalid token
+ *       404:
+ *         description: Source or target NoteFolder not found
+ *       500:
+ *         description: Server error
+ */
+router.patch('/move-folder', authenticateToken, noteController.moveNotesToFolder);
+
+/**
+ * @swagger
  * /notes/{id}/attachments:
  *   post:
  *     summary: Upload an attachment for an existing note
