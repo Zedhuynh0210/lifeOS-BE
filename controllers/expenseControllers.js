@@ -2,6 +2,22 @@ const Expense = require('../models/Expense');
 const Category = require('../models/Category');
 const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
 
+const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+const parseVietnamDayStart = (input) => {
+  if (typeof input === 'string' && DATE_ONLY_REGEX.test(input.trim())) {
+    return new Date(`${input.trim()}T00:00:00.000+07:00`);
+  }
+  return new Date(input);
+};
+
+const parseVietnamDayEnd = (input) => {
+  if (typeof input === 'string' && DATE_ONLY_REGEX.test(input.trim())) {
+    return new Date(`${input.trim()}T23:59:59.999+07:00`);
+  }
+  return new Date(input);
+};
+
 // POST /expenses (Create a new expense or income record)
 exports.createExpense = async (req, res) => {
   try {
@@ -125,14 +141,38 @@ exports.getExpenses = async (req, res) => {
       filter.note = { $regex: new RegExp(req.query.search.trim(), 'i') };
     }
 
-    // Filter by transaction date range
-    if (req.query.startDate || req.query.endDate) {
+    // Filter by exact transaction date (YYYY-MM-DD) or startDate/endDate range (Vietnam timezone)
+    if (req.query.date) {
+      const startOfDay = parseVietnamDayStart(req.query.date);
+      const endOfDay = parseVietnamDayEnd(req.query.date);
+      if (isNaN(startOfDay.getTime()) || isNaN(endOfDay.getTime())) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid date format. Use YYYY-MM-DD.'
+        });
+      }
+      filter.transactionDate = { $gte: startOfDay, $lte: endOfDay };
+    } else if (req.query.startDate || req.query.endDate) {
       filter.transactionDate = {};
       if (req.query.startDate) {
-        filter.transactionDate.$gte = new Date(req.query.startDate);
+        const start = parseVietnamDayStart(req.query.startDate);
+        if (isNaN(start.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid startDate format. Use YYYY-MM-DD.'
+          });
+        }
+        filter.transactionDate.$gte = start;
       }
       if (req.query.endDate) {
-        filter.transactionDate.$lte = new Date(req.query.endDate);
+        const end = parseVietnamDayEnd(req.query.endDate);
+        if (isNaN(end.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid endDate format. Use YYYY-MM-DD.'
+          });
+        }
+        filter.transactionDate.$lte = end;
       }
     }
 

@@ -4,6 +4,22 @@ const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/c
 
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+const parseVietnamDayStart = (input) => {
+  if (typeof input === 'string' && DATE_ONLY_REGEX.test(input.trim())) {
+    return new Date(`${input.trim()}T00:00:00.000+07:00`);
+  }
+  return new Date(input);
+};
+
+const parseVietnamDayEnd = (input) => {
+  if (typeof input === 'string' && DATE_ONLY_REGEX.test(input.trim())) {
+    return new Date(`${input.trim()}T23:59:59.999+07:00`);
+  }
+  return new Date(input);
+};
+
 // Create a new note folder
 exports.createNoteFolder = async (req, res) => {
   try {
@@ -74,6 +90,41 @@ exports.getNoteFolders = async (req, res) => {
       filter.status = req.query.status.toUpperCase();
     } else {
       filter.status = { $ne: 'DELETED' };
+    }
+
+    // Filter by exact creation date (YYYY-MM-DD) or startDate/endDate range (Vietnam timezone)
+    if (req.query.date) {
+      const startOfDay = parseVietnamDayStart(req.query.date);
+      const endOfDay = parseVietnamDayEnd(req.query.date);
+      if (isNaN(startOfDay.getTime()) || isNaN(endOfDay.getTime())) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid date format. Use YYYY-MM-DD.'
+        });
+      }
+      filter.createdAt = { $gte: startOfDay, $lte: endOfDay };
+    } else if (req.query.startDate || req.query.endDate) {
+      filter.createdAt = {};
+      if (req.query.startDate) {
+        const start = parseVietnamDayStart(req.query.startDate);
+        if (isNaN(start.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid startDate format. Use YYYY-MM-DD.'
+          });
+        }
+        filter.createdAt.$gte = start;
+      }
+      if (req.query.endDate) {
+        const end = parseVietnamDayEnd(req.query.endDate);
+        if (isNaN(end.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid endDate format. Use YYYY-MM-DD.'
+          });
+        }
+        filter.createdAt.$lte = end;
+      }
     }
 
     const folders = await NoteFolder.find(filter).sort({ name: 1 });

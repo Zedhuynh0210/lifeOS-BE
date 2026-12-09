@@ -156,17 +156,23 @@ router.post('/', authenticateToken, expenseController.createExpense);
  *           type: string
  *         description: Search text inside transaction notes
  *       - in: query
+ *         name: date
+ *         schema:
+ *           type: string
+ *           example: "2026-12-09"
+ *         description: Filter transactions on a specific date (YYYY-MM-DD, Vietnam timezone)
+ *       - in: query
  *         name: startDate
  *         schema:
  *           type: string
  *           format: date
- *         description: Filter transactions starting from this date (inclusive)
+ *         description: Filter transactions starting from this date (YYYY-MM-DD, inclusive)
  *       - in: query
  *         name: endDate
  *         schema:
  *           type: string
  *           format: date
- *         description: Filter transactions up to this date (inclusive)
+ *         description: Filter transactions up to this date (YYYY-MM-DD, inclusive)
  *       - in: query
  *         name: page
  *         schema:

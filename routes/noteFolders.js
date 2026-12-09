@@ -102,6 +102,31 @@ router.post('/', authenticateToken, noteFolderController.createNoteFolder);
  *     tags: [NoteFolders]
  *     security:
  *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: status
+ *         schema:
+ *           type: string
+ *           enum: [ACTIVE, DELETED]
+ *         description: Filter folders by status (defaults to non-deleted)
+ *       - in: query
+ *         name: date
+ *         schema:
+ *           type: string
+ *           example: "2026-12-09"
+ *         description: Filter folders created on a specific date (YYYY-MM-DD, Vietnam timezone)
+ *       - in: query
+ *         name: startDate
+ *         schema:
+ *           type: string
+ *           example: "2026-12-01"
+ *         description: Filter folders created on or after this date (YYYY-MM-DD)
+ *       - in: query
+ *         name: endDate
+ *         schema:
+ *           type: string
+ *           example: "2026-12-09"
+ *         description: Filter folders created on or before this date (YYYY-MM-DD)
  *     responses:
  *       200:
  *         description: A list of note folders retrieved successfully
