@@ -221,7 +221,7 @@ router.put('/:id', authenticateToken, noteFolderController.updateNoteFolder);
  * /note-folders/{id}:
  *   delete:
  *     summary: Soft delete a note folder
- *     description: Marks the note folder as soft-deleted by setting status to DELETED and deletedAt timestamp.
+ *     description: Marks the note folder as soft-deleted by setting status to DELETED and deletedAt timestamp. Cannot delete if the folder still contains active notes.
  *     tags: [NoteFolders]
  *     security:
  *       - bearerAuth: []
@@ -249,7 +249,7 @@ router.put('/:id', authenticateToken, noteFolderController.updateNoteFolder);
  *                 data:
  *                   $ref: '#/components/schemas/NoteFolder'
  *       400:
- *         description: NoteFolder is already soft-deleted
+ *         description: NoteFolder is already soft-deleted or still contains active notes
  *       401:
  *         description: Access denied or invalid token
  *       404:
@@ -297,6 +297,8 @@ router.delete('/:id', authenticateToken, noteFolderController.deleteNoteFolder);
  *         description: Access denied or invalid token
  *       404:
  *         description: Note folder not found
+ *       409:
+ *         description: A folder with the same name already exists
  *       500:
  *         description: Server error
  */

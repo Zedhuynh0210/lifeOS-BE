@@ -2,6 +2,8 @@ const NoteFolder = require('../models/NoteFolder');
 const Note = require('../models/Note');
 const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
 
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 // Create a new note folder
 exports.createNoteFolder = async (req, res) => {
   try {
@@ -18,7 +20,7 @@ exports.createNoteFolder = async (req, res) => {
     // Check if folder name already exists for this user (among non-deleted folders)
     const existingFolder = await NoteFolder.findOne({
       userId: req.user._id,
-      name: { $regex: new RegExp(`^${name.trim()}$`, 'i') }, // case-insensitive check
+      name: { $regex: new RegExp(`^${escapeRegex(name.trim())}$`, 'i') }, // case-insensitive check
       status: { $ne: 'DELETED' }
     });
 
@@ -165,7 +167,7 @@ exports.updateNoteFolder = async (req, res) => {
       const duplicate = await NoteFolder.findOne({
         _id: { $ne: id },
         userId: req.user._id,
-        name: { $regex: new RegExp(`^${name.trim()}$`, 'i') },
+        name: { $regex: new RegExp(`^${escapeRegex(name.trim())}$`, 'i') },
         status: { $ne: 'DELETED' }
       });
 
@@ -223,6 +225,19 @@ exports.deleteNoteFolder = async (req, res) => {
       });
     }
 
+    // Check if folder still contains active (non-deleted) notes
+    const activeNotesCount = await Note.countDocuments({
+      folderId: id,
+      userId: req.user._id,
+      status: { $ne: 'DELETED' }
+    });
+    if (activeNotesCount > 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot delete folder because it still contains active notes. Please move or delete them first.'
+      });
+    }
+
     folder.status = 'DELETED';
     folder.deletedAt = new Date();
     await folder.save();
@@ -261,6 +276,20 @@ exports.restoreNoteFolder = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: 'Only soft-deleted note folders can be restored.'
+      });
+    }
+
+    // Check for name conflict with an existing active folder
+    const duplicate = await NoteFolder.findOne({
+      userId: req.user._id,
+      name: { $regex: new RegExp(`^${escapeRegex(folder.name.trim())}$`, 'i') },
+      status: { $ne: 'DELETED' },
+      _id: { $ne: id }
+    });
+    if (duplicate) {
+      return res.status(409).json({
+        success: false,
+        message: `A folder named "${folder.name}" already exists. Please rename or delete the existing folder before restoring.`
       });
     }
 
