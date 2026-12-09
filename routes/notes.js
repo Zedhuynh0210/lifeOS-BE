@@ -59,8 +59,6 @@ const uploadAttachment = require('../middleware/uploadAttachment');
  *                 type: string
  *         isPinned:
  *           type: boolean
- *         isArchived:
- *           type: boolean
  *         status:
  *           type: string
  *           enum: [ACTIVE, DELETED]
@@ -132,9 +130,6 @@ const uploadAttachment = require('../middleware/uploadAttachment');
  *               isPinned:
  *                 type: boolean
  *                 example: false
- *               isArchived:
- *                 type: boolean
- *                 example: false
  *     responses:
  *       201:
  *         description: Note created successfully
@@ -181,11 +176,6 @@ router.post('/', authenticateToken, noteController.createNote);
  *         schema:
  *           type: boolean
  *         description: Filter by pinned status (true/false)
- *       - in: query
- *         name: isArchived
- *         schema:
- *           type: boolean
- *         description: Filter by archived status. Defaults to false.
  *       - in: query
  *         name: tags
  *         schema:
@@ -480,9 +470,6 @@ router.get('/:id', authenticateToken, noteController.getNoteById);
  *               isPinned:
  *                 type: boolean
  *                 example: true
- *               isArchived:
- *                 type: boolean
- *                 example: false
  *     responses:
  *       200:
  *         description: Note updated successfully
@@ -646,56 +633,5 @@ router.patch('/:id/restore', authenticateToken, noteController.restoreNote);
  *         description: Server error
  */
 router.patch('/:id/pin', authenticateToken, noteController.pinNote);
-
-/**
- * @swagger
- * /notes/{id}/archive:
- *   patch:
- *     summary: Toggle or set isArchived status of a note
- *     tags: [Notes]
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *         description: The MongoDB ID of the note
- *     requestBody:
- *       required: false
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             properties:
- *               isArchived:
- *                 type: boolean
- *                 description: Explicit value to set. If omitted, the status will toggle.
- *                 example: true
- *     responses:
- *       200:
- *         description: Note archived or unarchived successfully
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                   example: true
- *                 message:
- *                   type: string
- *                   example: Note archived successfully.
- *                 data:
- *                   $ref: '#/components/schemas/Note'
- *       401:
- *         description: Access denied or invalid token
- *       404:
- *         description: Note not found
- *       500:
- *         description: Server error
- */
-router.patch('/:id/archive', authenticateToken, noteController.archiveNote);
 
 module.exports = router;

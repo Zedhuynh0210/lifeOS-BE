@@ -93,6 +93,11 @@ const { authenticateToken } = require('../middleware/auth');
  *                                 type: integer
  *                               totalDaily:
  *                                 type: integer
+ *                           noteFolders:
+ *                             type: object
+ *                             properties:
+ *                               total:
+ *                                 type: integer
  *                           notes:
  *                             type: object
  *                             properties:
@@ -156,6 +161,8 @@ router.get('/', authenticateToken, calendarController.getMonthlyCalendar);
  *                         habitsTotal:
  *                           type: integer
  *                         habitsCompleted:
+ *                           type: integer
+ *                         noteFoldersCount:
  *                           type: integer
  *                         notesCount:
  *                           type: integer

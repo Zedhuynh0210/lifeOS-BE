@@ -51,10 +51,6 @@ const noteSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
-  isArchived: {
-    type: Boolean,
-    default: false
-  },
   status: {
     type: String,
     enum: ['ACTIVE', 'DELETED'],

@@ -24,7 +24,7 @@ const parseVietnamDayEnd = (input) => {
 // Create a new note
 exports.createNote = async (req, res) => {
   try {
-    const { title, content, folderId, date, tags, attachments, isPinned, isArchived } = req.body;
+    const { title, content, folderId, date, tags, attachments, isPinned } = req.body;
 
     // Validate title (required)
     if (!title || title.trim() === '') {
@@ -67,8 +67,7 @@ exports.createNote = async (req, res) => {
       date: parsedDate,
       tags: Array.isArray(tags) ? tags : [],
       attachments: Array.isArray(attachments) ? attachments : [],
-      isPinned: isPinned !== undefined ? !!isPinned : false,
-      isArchived: isArchived !== undefined ? !!isArchived : false
+      isPinned: isPinned !== undefined ? !!isPinned : false
     };
 
     const note = new Note(noteData);
@@ -193,13 +192,6 @@ exports.getNotes = async (req, res) => {
     // Filter by isPinned
     if (req.query.isPinned !== undefined) {
       filter.isPinned = req.query.isPinned === 'true';
-    }
-
-    // Filter by isArchived (default to false if not specified)
-    if (req.query.isArchived !== undefined) {
-      filter.isArchived = req.query.isArchived === 'true';
-    } else {
-      filter.isArchived = false;
     }
 
     // Filter by status
@@ -333,7 +325,7 @@ exports.getNoteById = async (req, res) => {
 exports.updateNote = async (req, res) => {
   try {
     const { id } = req.params;
-    const { title, content, folderId, date, tags, isPinned, isArchived } = req.body;
+    const { title, content, folderId, date, tags, isPinned } = req.body;
 
     const note = await Note.findOne({ _id: id, userId: req.user._id });
     if (!note) {
@@ -395,7 +387,6 @@ exports.updateNote = async (req, res) => {
     if (content !== undefined) note.content = content;
     if (tags !== undefined) note.tags = Array.isArray(tags) ? tags : [];
     if (isPinned !== undefined) note.isPinned = !!isPinned;
-    if (isArchived !== undefined) note.isArchived = !!isArchived;
 
     await note.save();
     await clearUserCache('notes', req.user._id);
@@ -533,46 +524,6 @@ exports.pinNote = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while pinning note.',
-      error: error.message
-    });
-  }
-};
-
-// PATCH /notes/:id/archive (Archive or unarchive a note)
-exports.archiveNote = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { isArchived } = req.body;
-
-    const note = await Note.findOne({ _id: id, userId: req.user._id });
-    if (!note) {
-      return res.status(404).json({
-        success: false,
-        message: 'Note not found.'
-      });
-    }
-
-    // If isArchived is specified in body, set it, otherwise toggle
-    if (isArchived !== undefined) {
-      note.isArchived = !!isArchived;
-    } else {
-      note.isArchived = !note.isArchived;
-    }
-
-    await note.save();
-    await clearUserCache('notes', req.user._id);
-
-    return res.status(200).json({
-      success: true,
-      message: note.isArchived ? 'Note archived successfully.' : 'Note unarchived successfully.',
-      data: note
-    });
-
-  } catch (error) {
-    console.error('Archive note error:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Server error while archiving note.',
       error: error.message
     });
   }

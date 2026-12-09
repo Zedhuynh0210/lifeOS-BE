@@ -26,6 +26,9 @@ const createEmptyDayEntry = (activeDailyHabitsCount) => ({
     completed: 0,
     totalDaily: activeDailyHabitsCount
   },
+  noteFolders: {
+    total: 0
+  },
   notes: {
     total: 0
   },
@@ -72,7 +75,7 @@ exports.getMonthlyCalendar = async (req, res) => {
     const startOfMonth = new Date(`${year}-${monthPadded}-01T00:00:00.000+07:00`);
     const endOfMonth = new Date(`${year}-${monthPadded}-${String(lastDayOfMonth).padStart(2, '0')}T23:59:59.999+07:00`);
 
-    const [tasks, noDeadlineTasksCount, activeHabits, habitLogs, notes, totalNoteFolders, expenses] = await Promise.all([
+    const [tasks, noDeadlineTasksCount, activeHabits, habitLogs, monthNoteFolders, totalNoteFolders, expenses] = await Promise.all([
       Task.find({
         userId,
         status: { $ne: 'DELETED' },
@@ -92,12 +95,11 @@ exports.getMonthlyCalendar = async (req, res) => {
         userId,
         checkinDate: { $gte: startOfMonth, $lte: endOfMonth }
       }).select('habitId checkinDate'),
-      Note.find({
+      NoteFolder.find({
         userId,
         status: { $ne: 'DELETED' },
-        isArchived: false,
-        date: { $gte: startOfMonth, $lte: endOfMonth }
-      }).select('date'),
+        createdAt: { $gte: startOfMonth, $lte: endOfMonth }
+      }).select('_id createdAt'),
       NoteFolder.countDocuments({
         userId,
         status: { $ne: 'DELETED' }
@@ -108,6 +110,15 @@ exports.getMonthlyCalendar = async (req, res) => {
         transactionDate: { $gte: startOfMonth, $lte: endOfMonth }
       }).select('amount type transactionDate')
     ]);
+
+    const monthFolderIds = monthNoteFolders.map((f) => f._id);
+    const folderNotes = monthFolderIds.length > 0
+      ? await Note.find({
+          userId,
+          status: { $ne: 'DELETED' },
+          folderId: { $in: monthFolderIds }
+        }).select('folderId')
+      : [];
 
     const activeDailyHabitsCount = activeHabits.filter((h) => h.frequency === 'DAILY').length;
     const days = {};
@@ -154,10 +165,20 @@ exports.getMonthlyCalendar = async (req, res) => {
       entry.habits.completed = habitSet.size;
     });
 
-    // Aggregate notes by note.date
-    notes.forEach((note) => {
-      if (!note.date) return;
-      const dateKey = formatVietnamDateKey(note.date);
+    // Aggregate noteFolders by createdAt and notes via their parent noteFolder
+    const folderDateMap = new Map();
+    monthNoteFolders.forEach((folder) => {
+      if (!folder.createdAt) return;
+      const dateKey = formatVietnamDateKey(folder.createdAt);
+      folderDateMap.set(folder._id.toString(), dateKey);
+      const entry = ensureDay(dateKey);
+      entry.noteFolders.total++;
+    });
+
+    folderNotes.forEach((note) => {
+      if (!note.folderId) return;
+      const dateKey = folderDateMap.get(note.folderId.toString());
+      if (!dateKey) return;
       const entry = ensureDay(dateKey);
       entry.notes.total++;
     });
@@ -231,7 +252,7 @@ exports.getDayDetails = async (req, res) => {
       return res.status(200).json(cached);
     }
 
-    const [tasks, habits, habitLogs, notes, noteFolders, expenses, categories] = await Promise.all([
+    const [tasks, habits, habitLogs, noteFolders, expenses, categories] = await Promise.all([
       Task.find({
         userId,
         status: { $ne: 'DELETED' },
@@ -246,17 +267,10 @@ exports.getDayDetails = async (req, res) => {
         userId,
         checkinDate: { $gte: startOfDay, $lte: endOfDay }
       }).select('habitId checkinDate completedAt'),
-      Note.find({
-        userId,
-        status: { $ne: 'DELETED' },
-        isArchived: false,
-        date: { $gte: startOfDay, $lte: endOfDay }
-      })
-        .sort({ isPinned: -1, updatedAt: -1 })
-        .populate('folderId', 'name color'),
       NoteFolder.find({
         userId,
-        status: { $ne: 'DELETED' }
+        status: { $ne: 'DELETED' },
+        createdAt: { $gte: startOfDay, $lte: endOfDay }
       }).sort({ name: 1 }),
       Expense.find({
         userId,
@@ -270,6 +284,17 @@ exports.getDayDetails = async (req, res) => {
         status: { $ne: 'DELETED' }
       }).sort({ name: 1 })
     ]);
+
+    const dayFolderIds = noteFolders.map((f) => f._id);
+    const notes = dayFolderIds.length > 0
+      ? await Note.find({
+          userId,
+          status: { $ne: 'DELETED' },
+          folderId: { $in: dayFolderIds }
+        })
+          .sort({ isPinned: -1, updatedAt: -1 })
+          .populate('folderId', 'name color')
+      : [];
 
     const checkedInMap = new Map();
     habitLogs.forEach((log) => {
@@ -304,6 +329,7 @@ exports.getDayDetails = async (req, res) => {
           tasksCount: tasks.length,
           habitsTotal: habitsWithStatus.length,
           habitsCompleted: habitsWithStatus.filter((h) => h.isCheckedIn).length,
+          noteFoldersCount: noteFolders.length,
           notesCount: notes.length,
           expensesCount: expenses.length,
           totalIncome,
