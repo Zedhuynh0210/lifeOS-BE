@@ -23,7 +23,7 @@ const checkAndNotifyDeadlines = async () => {
     for (const user of users) {
       const tasks = await Task.find({
         userId: user._id,
-        status: { $nin: ['DONE', 'DELETED'] },
+        status: { $nin: ['DONE', 'DELETED', 'PURGED'] },
         deadline: { $ne: null }
       });
 
@@ -178,7 +178,7 @@ const checkAndNotifyUncompletedHabits = async () => {
       const dailyHabits = await Habit.find({
         userId: user._id,
         isActive: true,
-        status: { $ne: 'DELETED' },
+        status: { $nin: ['DELETED', 'PURGED'] },
         frequency: 'DAILY'
       });
 
@@ -271,7 +271,7 @@ const recalculateAllHabitStreaks = async () => {
     const { recalculateStreak } = require('../controllers/habitControllers');
 
     // Find all active habits (excluding soft-deleted)
-    const habits = await Habit.find({ isActive: true, status: { $ne: 'DELETED' } });
+    const habits = await Habit.find({ isActive: true, status: { $nin: ['DELETED', 'PURGED'] } });
     console.log(`[Scheduler]: Found ${habits.length} active habits to recalculate.`);
 
     for (const habit of habits) {

@@ -60,7 +60,7 @@ exports.createExpense = async (req, res) => {
       _id: categoryId,
       userId: req.user._id,
       type: normalizedType,
-      status: { $ne: 'DELETED' }
+      status: { $nin: ['DELETED', 'PURGED'] }
     });
 
     if (!categoryExists) {
@@ -131,9 +131,10 @@ exports.getExpenses = async (req, res) => {
 
     // Filter by status
     if (req.query.status) {
-      filter.status = req.query.status.toUpperCase();
+      const requestedStatus = req.query.status.toUpperCase();
+      filter.status = requestedStatus === 'PURGED' ? '__NONE__' : requestedStatus;
     } else {
-      filter.status = { $ne: 'DELETED' };
+      filter.status = { $nin: ['DELETED', 'PURGED'] };
     }
 
     // Filter by note search
@@ -220,7 +221,7 @@ exports.getExpenseById = async (req, res) => {
       return res.status(200).json(cached);
     }
 
-    const expense = await Expense.findOne({ _id: id, userId }).populate('categoryId', 'name icon color type');
+    const expense = await Expense.findOne({ _id: id, userId, status: { $ne: 'PURGED' } }).populate('categoryId', 'name icon color type');
     if (!expense) {
       return res.status(404).json({
         success: false,
@@ -252,7 +253,7 @@ exports.updateExpense = async (req, res) => {
     const { id } = req.params;
     const { amount, type, categoryId, note, paymentMethod, transactionDate } = req.body;
 
-    const expense = await Expense.findOne({ _id: id, userId: req.user._id });
+    const expense = await Expense.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!expense) {
       return res.status(404).json({
         success: false,
@@ -306,7 +307,7 @@ exports.updateExpense = async (req, res) => {
         _id: targetCategoryId,
         userId: req.user._id,
         type: targetType,
-        status: { $ne: 'DELETED' }
+        status: { $nin: ['DELETED', 'PURGED'] }
       });
 
       if (!categoryExists) {
@@ -350,7 +351,7 @@ exports.deleteExpense = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const expense = await Expense.findOne({ _id: id, userId: req.user._id });
+    const expense = await Expense.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!expense) {
       return res.status(404).json({
         success: false,
@@ -391,7 +392,7 @@ exports.restoreExpense = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const expense = await Expense.findOne({ _id: id, userId: req.user._id });
+    const expense = await Expense.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!expense) {
       return res.status(404).json({
         success: false,
@@ -427,6 +428,46 @@ exports.restoreExpense = async (req, res) => {
   }
 };
 
+// DELETE /expenses/:id/purge (Hide soft-deleted expense permanently from user view while keeping DB record)
+exports.purgeExpense = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const expense = await Expense.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
+    if (!expense) {
+      return res.status(404).json({
+        success: false,
+        message: 'Expense record not found.'
+      });
+    }
+
+    if (expense.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Expense record must be soft-deleted before it can be purged.'
+      });
+    }
+
+    expense.status = 'PURGED';
+    expense.purgedAt = new Date();
+    await expense.save();
+    await clearUserCache('expenses', req.user._id);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Expense record permanently removed from your view.'
+    });
+
+  } catch (error) {
+    console.error('Purge expense error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while purging expense record.',
+      error: error.message
+    });
+  }
+};
+
 // GET /expenses/dashboard (Financial dashboard metrics)
 exports.getExpenseDashboard = async (req, res) => {
   try {
@@ -448,7 +489,7 @@ exports.getExpenseDashboard = async (req, res) => {
         $match: {
           userId: userId,
           type: 'INCOME',
-          status: { $ne: 'DELETED' },
+          status: { $nin: ['DELETED', 'PURGED'] },
           transactionDate: { $gte: startOfMonth, $lte: endOfMonth }
         }
       },
@@ -467,7 +508,7 @@ exports.getExpenseDashboard = async (req, res) => {
         $match: {
           userId: userId,
           type: 'EXPENSE',
-          status: { $ne: 'DELETED' },
+          status: { $nin: ['DELETED', 'PURGED'] },
           transactionDate: { $gte: startOfMonth, $lte: endOfMonth }
         }
       },
@@ -483,7 +524,7 @@ exports.getExpenseDashboard = async (req, res) => {
     const balance = totalIncome - totalExpense;
 
     // 3. Fetch Recent Transactions
-    const recentTransactions = await Expense.find({ userId, status: { $ne: 'DELETED' } })
+    const recentTransactions = await Expense.find({ userId, status: { $nin: ['DELETED', 'PURGED'] } })
       .sort({ transactionDate: -1, createdAt: -1 })
       .limit(5)
       .populate('categoryId', 'name icon color type');
@@ -497,7 +538,7 @@ exports.getExpenseDashboard = async (req, res) => {
       {
         $match: {
           userId: userId,
-          status: { $ne: 'DELETED' },
+          status: { $nin: ['DELETED', 'PURGED'] },
           transactionDate: { $gte: sevenDaysAgo }
         }
       },
@@ -595,7 +636,7 @@ exports.getCategoryStatistics = async (req, res) => {
         $match: {
           userId: userId,
           type: typeFilter,
-          status: { $ne: 'DELETED' },
+          status: { $nin: ['DELETED', 'PURGED'] },
           transactionDate: { $gte: start, $lte: end }
         }
       },

@@ -721,6 +721,47 @@ router.patch('/:id/restore', authenticateToken, taskController.restoreTask);
 
 /**
  * @swagger
+ * /tasks/{id}/purge:
+ *   delete:
+ *     summary: Permanently hide a soft-deleted task (soft-hard delete)
+ *     description: Marks a task in DELETED status as PURGED with a purgedAt timestamp. The task will no longer appear in any user-facing API (including Trash), while remaining preserved in MongoDB.
+ *     tags: [Tasks]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: The MongoDB ID of the soft-deleted task to purge
+ *     responses:
+ *       200:
+ *         description: Task purged successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Task permanently deleted from your view.
+ *       400:
+ *         description: Task must be soft-deleted first before purging
+ *       401:
+ *         description: Access denied or invalid token
+ *       404:
+ *         description: Task not found or not owned by user
+ *       500:
+ *         description: Server error
+ */
+router.delete('/:id/purge', authenticateToken, taskController.purgeTask);
+
+/**
+ * @swagger
  * /tasks/{id}/subtasks:
  *   post:
  *     summary: Add a subtask to an existing task

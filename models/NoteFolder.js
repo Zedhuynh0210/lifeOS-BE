@@ -17,10 +17,14 @@ const noteFolderSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['ACTIVE', 'DELETED'],
+    enum: ['ACTIVE', 'DELETED', 'PURGED'],
     default: 'ACTIVE'
   },
   deletedAt: {
+    type: Date,
+    default: null
+  },
+  purgedAt: {
     type: Date,
     default: null
   }

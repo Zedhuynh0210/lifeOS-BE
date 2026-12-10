@@ -329,4 +329,45 @@ router.delete('/:id', authenticateToken, noteFolderController.deleteNoteFolder);
  */
 router.patch('/:id/restore', authenticateToken, noteFolderController.restoreNoteFolder);
 
+/**
+ * @swagger
+ * /note-folders/{id}/purge:
+ *   delete:
+ *     summary: Permanently hide a soft-deleted note folder (soft-hard delete)
+ *     description: Marks a note folder in DELETED status as PURGED with a purgedAt timestamp. The folder will no longer appear in any user-facing API (including Trash), while remaining preserved in MongoDB. Cannot purge if the folder still contains active notes.
+ *     tags: [NoteFolders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: The MongoDB ID of the soft-deleted note folder to purge
+ *     responses:
+ *       200:
+ *         description: Note folder purged successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: NoteFolder permanently deleted from your view.
+ *       400:
+ *         description: NoteFolder must be soft-deleted first or still contains active notes
+ *       401:
+ *         description: Access denied or invalid token
+ *       404:
+ *         description: Note folder not found
+ *       500:
+ *         description: Server error
+ */
+router.delete('/:id/purge', authenticateToken, noteFolderController.purgeNoteFolder);
+
 module.exports = router;

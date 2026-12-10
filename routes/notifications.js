@@ -330,4 +330,45 @@ router.delete('/:id', authenticateToken, notificationController.deleteNotificati
  */
 router.patch('/:id/restore', authenticateToken, notificationController.restoreNotification);
 
+/**
+ * @swagger
+ * /notifications/{id}/purge:
+ *   delete:
+ *     summary: Permanently hide a soft-deleted notification (soft-hard delete)
+ *     description: Marks a notification in DELETED status as PURGED with a purgedAt timestamp. The notification will no longer appear in any user-facing API (including Trash), while remaining preserved in MongoDB.
+ *     tags: [Notifications]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: The MongoDB ID of the soft-deleted notification to purge
+ *     responses:
+ *       200:
+ *         description: Notification purged successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Notification permanently deleted from your view.
+ *       400:
+ *         description: Notification must be soft-deleted first before purging
+ *       401:
+ *         description: Access denied or invalid token
+ *       404:
+ *         description: Notification not found
+ *       500:
+ *         description: Server error
+ */
+router.delete('/:id/purge', authenticateToken, notificationController.purgeNotification);
+
 module.exports = router;

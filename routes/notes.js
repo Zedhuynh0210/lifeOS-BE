@@ -585,6 +585,47 @@ router.patch('/:id/restore', authenticateToken, noteController.restoreNote);
 
 /**
  * @swagger
+ * /notes/{id}/purge:
+ *   delete:
+ *     summary: Permanently hide a soft-deleted note (soft-hard delete)
+ *     description: Marks a note in DELETED status as PURGED with a purgedAt timestamp. The note will no longer appear in any user-facing API (including Trash), while remaining preserved in MongoDB.
+ *     tags: [Notes]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: The MongoDB ID of the soft-deleted note to purge
+ *     responses:
+ *       200:
+ *         description: Note purged successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Note permanently deleted from your view.
+ *       400:
+ *         description: Note must be soft-deleted first before purging
+ *       401:
+ *         description: Access denied or invalid token
+ *       404:
+ *         description: Note not found
+ *       500:
+ *         description: Server error
+ */
+router.delete('/:id/purge', authenticateToken, noteController.purgeNote);
+
+/**
+ * @swagger
  * /notes/{id}/pin:
  *   patch:
  *     summary: Toggle or set isPinned status of a note

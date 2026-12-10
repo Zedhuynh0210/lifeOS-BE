@@ -30,7 +30,7 @@ exports.createCategory = async (req, res) => {
       userId: req.user._id,
       name: { $regex: new RegExp(`^${name.trim()}$`, 'i') },
       type: normalizedType,
-      status: { $ne: 'DELETED' }
+      status: { $nin: ['DELETED', 'PURGED'] }
     });
 
     if (duplicate) {
@@ -87,9 +87,10 @@ exports.getCategories = async (req, res) => {
     }
 
     if (req.query.status) {
-      filter.status = req.query.status.toUpperCase();
+      const requestedStatus = req.query.status.toUpperCase();
+      filter.status = requestedStatus === 'PURGED' ? '__NONE__' : requestedStatus;
     } else {
-      filter.status = { $ne: 'DELETED' };
+      filter.status = { $nin: ['DELETED', 'PURGED'] };
     }
 
     const categories = await Category.find(filter).sort({ name: 1 });
@@ -116,7 +117,7 @@ exports.getCategories = async (req, res) => {
 exports.getCategoryById = async (req, res) => {
   try {
     const { id } = req.params;
-    const category = await Category.findOne({ _id: id, userId: req.user._id });
+    const category = await Category.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!category) {
       return res.status(404).json({
         success: false,
@@ -145,7 +146,7 @@ exports.updateCategory = async (req, res) => {
     const { id } = req.params;
     const { name, icon, color, type } = req.body;
 
-    const category = await Category.findOne({ _id: id, userId: req.user._id });
+    const category = await Category.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!category) {
       return res.status(404).json({
         success: false,
@@ -193,7 +194,7 @@ exports.updateCategory = async (req, res) => {
         userId: req.user._id,
         name: { $regex: new RegExp(`^${targetName}$`, 'i') },
         type: targetType,
-        status: { $ne: 'DELETED' }
+        status: { $nin: ['DELETED', 'PURGED'] }
       });
 
       if (duplicate) {
@@ -234,7 +235,7 @@ exports.deleteCategory = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const category = await Category.findOne({ _id: id, userId: req.user._id });
+    const category = await Category.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!category) {
       return res.status(404).json({
         success: false,
@@ -250,7 +251,7 @@ exports.deleteCategory = async (req, res) => {
     }
 
     // Check if category is referenced by any active Expense
-    const expenseCount = await Expense.countDocuments({ categoryId: id, status: { $ne: 'DELETED' } });
+    const expenseCount = await Expense.countDocuments({ categoryId: id, status: { $nin: ['DELETED', 'PURGED'] } });
     if (expenseCount > 0) {
       return res.status(400).json({
         success: false,
@@ -284,7 +285,7 @@ exports.restoreCategory = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const category = await Category.findOne({ _id: id, userId: req.user._id });
+    const category = await Category.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!category) {
       return res.status(404).json({
         success: false,
@@ -304,7 +305,7 @@ exports.restoreCategory = async (req, res) => {
       userId: req.user._id,
       name: { $regex: new RegExp(`^${category.name.trim()}$`, 'i') },
       type: category.type,
-      status: { $ne: 'DELETED' },
+      status: { $nin: ['DELETED', 'PURGED'] },
       _id: { $ne: id }
     });
     if (duplicate) {
@@ -330,6 +331,57 @@ exports.restoreCategory = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while restoring category.',
+      error: error.message
+    });
+  }
+};
+
+// DELETE /categories/:id/purge (Hide soft-deleted category permanently from user view while keeping DB record)
+exports.purgeCategory = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const category = await Category.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
+    if (!category) {
+      return res.status(404).json({
+        success: false,
+        message: 'Category not found.'
+      });
+    }
+
+    if (category.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Category must be soft-deleted before it can be purged.'
+      });
+    }
+
+    const expenseCount = await Expense.countDocuments({
+      categoryId: id,
+      status: { $nin: ['DELETED', 'PURGED'] }
+    });
+    if (expenseCount > 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot purge category because it is still referenced by active transaction records.'
+      });
+    }
+
+    category.status = 'PURGED';
+    category.purgedAt = new Date();
+    await category.save();
+    await clearUserCache('categories', req.user._id);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Category permanently removed from your view.'
+    });
+
+  } catch (error) {
+    console.error('Purge category error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while purging category.',
       error: error.message
     });
   }

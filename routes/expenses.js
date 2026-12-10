@@ -545,4 +545,45 @@ router.delete('/:id', authenticateToken, expenseController.deleteExpense);
  */
 router.patch('/:id/restore', authenticateToken, expenseController.restoreExpense);
 
+/**
+ * @swagger
+ * /expenses/{id}/purge:
+ *   delete:
+ *     summary: Permanently hide a soft-deleted expense record (soft-hard delete)
+ *     description: Marks an expense record in DELETED status as PURGED with a purgedAt timestamp. The record will no longer appear in any user-facing API (including Trash), while remaining preserved in MongoDB.
+ *     tags: [Expenses]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: The MongoDB ID of the soft-deleted expense record to purge
+ *     responses:
+ *       200:
+ *         description: Expense record purged successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Expense record permanently deleted from your view.
+ *       400:
+ *         description: Expense record must be soft-deleted first before purging
+ *       401:
+ *         description: Access denied or invalid token
+ *       404:
+ *         description: Expense record not found
+ *       500:
+ *         description: Server error
+ */
+router.delete('/:id/purge', authenticateToken, expenseController.purgeExpense);
+
 module.exports = router;

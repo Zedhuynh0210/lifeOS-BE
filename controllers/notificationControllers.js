@@ -25,9 +25,10 @@ exports.getNotifications = async (req, res) => {
 
     // Filter by status
     if (req.query.status) {
-      filter.status = req.query.status.toUpperCase();
+      const requestedStatus = req.query.status.toUpperCase();
+      filter.status = requestedStatus === 'PURGED' ? '__NONE__' : requestedStatus;
     } else {
-      filter.status = { $ne: 'DELETED' };
+      filter.status = { $nin: ['DELETED', 'PURGED'] };
     }
 
     const total = await Notification.countDocuments(filter);
@@ -66,7 +67,7 @@ exports.markAsRead = async (req, res) => {
     const { id } = req.params;
 
     const notification = await Notification.findOneAndUpdate(
-      { _id: id, userId: req.user._id },
+      { _id: id, userId: req.user._id, status: { $nin: ['DELETED', 'PURGED'] } },
       { isRead: true },
       { new: true }
     );
@@ -107,7 +108,7 @@ exports.markAsUnread = async (req, res) => {
     const { id } = req.params;
 
     const notification = await Notification.findOneAndUpdate(
-      { _id: id, userId: req.user._id, status: { $ne: 'DELETED' } },
+      { _id: id, userId: req.user._id, status: { $nin: ['DELETED', 'PURGED'] } },
       { isRead: false },
       { new: true }
     );
@@ -146,7 +147,7 @@ exports.markAsUnread = async (req, res) => {
 exports.markAllAsRead = async (req, res) => {
   try {
     const result = await Notification.updateMany(
-      { userId: req.user._id, isRead: false },
+      { userId: req.user._id, isRead: false, status: { $nin: ['DELETED', 'PURGED'] } },
       { isRead: true }
     );
 
@@ -179,7 +180,7 @@ exports.deleteNotification = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const notification = await Notification.findOne({ _id: id, userId: req.user._id });
+    const notification = await Notification.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!notification) {
       return res.status(404).json({
         success: false,
@@ -223,7 +224,7 @@ exports.restoreNotification = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const notification = await Notification.findOne({ _id: id, userId: req.user._id });
+    const notification = await Notification.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!notification) {
       return res.status(404).json({
         success: false,
@@ -259,6 +260,54 @@ exports.restoreNotification = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while restoring notification.',
+      error: error.message
+    });
+  }
+};
+
+// DELETE /notifications/:id/purge (Hide soft-deleted notification permanently from user view while keeping DB record)
+exports.purgeNotification = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const notification = await Notification.findOne({
+      _id: id,
+      userId: req.user._id,
+      status: { $ne: 'PURGED' }
+    });
+    if (!notification) {
+      return res.status(404).json({
+        success: false,
+        message: 'Notification not found.'
+      });
+    }
+
+    if (notification.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Notification must be soft-deleted before it can be purged.'
+      });
+    }
+
+    notification.status = 'PURGED';
+    notification.purgedAt = new Date();
+    await notification.save();
+    await clearUserCache('notifications', req.user._id);
+    await emitNotificationUpdated(req.user._id, {
+      action: 'purged',
+      notificationId: notification._id
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Notification permanently removed from your view.'
+    });
+
+  } catch (error) {
+    console.error('Purge notification error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while purging notification.',
       error: error.message
     });
   }

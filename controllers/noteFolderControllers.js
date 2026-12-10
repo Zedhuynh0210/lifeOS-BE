@@ -37,7 +37,7 @@ exports.createNoteFolder = async (req, res) => {
     const existingFolder = await NoteFolder.findOne({
       userId: req.user._id,
       name: { $regex: new RegExp(`^${escapeRegex(name.trim())}$`, 'i') }, // case-insensitive check
-      status: { $ne: 'DELETED' }
+      status: { $nin: ['DELETED', 'PURGED'] }
     });
 
     if (existingFolder) {
@@ -87,9 +87,10 @@ exports.getNoteFolders = async (req, res) => {
     const filter = { userId };
 
     if (req.query.status) {
-      filter.status = req.query.status.toUpperCase();
+      const requestedStatus = req.query.status.toUpperCase();
+      filter.status = requestedStatus === 'PURGED' ? '__NONE__' : requestedStatus;
     } else {
-      filter.status = { $ne: 'DELETED' };
+      filter.status = { $nin: ['DELETED', 'PURGED'] };
     }
 
     // Filter by exact creation date (YYYY-MM-DD) or startDate/endDate range (Vietnam timezone)
@@ -158,7 +159,7 @@ exports.getNoteFolderById = async (req, res) => {
       return res.status(200).json(cached);
     }
 
-    const folder = await NoteFolder.findOne({ _id: id, userId });
+    const folder = await NoteFolder.findOne({ _id: id, userId, status: { $ne: 'PURGED' } });
     if (!folder) {
       return res.status(404).json({
         success: false,
@@ -190,7 +191,7 @@ exports.updateNoteFolder = async (req, res) => {
     const { id } = req.params;
     const { name, color } = req.body;
 
-    const folder = await NoteFolder.findOne({ _id: id, userId: req.user._id });
+    const folder = await NoteFolder.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!folder) {
       return res.status(404).json({
         success: false,
@@ -219,7 +220,7 @@ exports.updateNoteFolder = async (req, res) => {
         _id: { $ne: id },
         userId: req.user._id,
         name: { $regex: new RegExp(`^${escapeRegex(name.trim())}$`, 'i') },
-        status: { $ne: 'DELETED' }
+        status: { $nin: ['DELETED', 'PURGED'] }
       });
 
       if (duplicate) {
@@ -261,7 +262,7 @@ exports.deleteNoteFolder = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const folder = await NoteFolder.findOne({ _id: id, userId: req.user._id });
+    const folder = await NoteFolder.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!folder) {
       return res.status(404).json({
         success: false,
@@ -280,7 +281,7 @@ exports.deleteNoteFolder = async (req, res) => {
     const activeNotesCount = await Note.countDocuments({
       folderId: id,
       userId: req.user._id,
-      status: { $ne: 'DELETED' }
+      status: { $nin: ['DELETED', 'PURGED'] }
     });
     if (activeNotesCount > 0) {
       return res.status(400).json({
@@ -315,7 +316,7 @@ exports.restoreNoteFolder = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const folder = await NoteFolder.findOne({ _id: id, userId: req.user._id });
+    const folder = await NoteFolder.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!folder) {
       return res.status(404).json({
         success: false,
@@ -334,7 +335,7 @@ exports.restoreNoteFolder = async (req, res) => {
     const duplicate = await NoteFolder.findOne({
       userId: req.user._id,
       name: { $regex: new RegExp(`^${escapeRegex(folder.name.trim())}$`, 'i') },
-      status: { $ne: 'DELETED' },
+      status: { $nin: ['DELETED', 'PURGED'] },
       _id: { $ne: id }
     });
     if (duplicate) {
@@ -360,6 +361,58 @@ exports.restoreNoteFolder = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while restoring note folder.',
+      error: error.message
+    });
+  }
+};
+
+// DELETE /note-folders/:id/purge (Hide soft-deleted folder permanently from user view while keeping DB record)
+exports.purgeNoteFolder = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const folder = await NoteFolder.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
+    if (!folder) {
+      return res.status(404).json({
+        success: false,
+        message: 'NoteFolder not found.'
+      });
+    }
+
+    if (folder.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'NoteFolder must be soft-deleted before it can be purged.'
+      });
+    }
+
+    const activeNotesCount = await Note.countDocuments({
+      folderId: id,
+      userId: req.user._id,
+      status: { $nin: ['DELETED', 'PURGED'] }
+    });
+    if (activeNotesCount > 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot purge folder because it still contains active notes. Please move or delete them first.'
+      });
+    }
+
+    folder.status = 'PURGED';
+    folder.purgedAt = new Date();
+    await folder.save();
+    await clearUserCache('note-folders', req.user._id);
+
+    return res.status(200).json({
+      success: true,
+      message: 'NoteFolder permanently removed from your view.'
+    });
+
+  } catch (error) {
+    console.error('Purge note folder error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while purging note folder.',
       error: error.message
     });
   }

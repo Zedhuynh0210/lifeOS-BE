@@ -78,18 +78,18 @@ exports.getMonthlyCalendar = async (req, res) => {
     const [tasks, noDeadlineTasksCount, activeHabits, habitLogs, monthNoteFolders, totalNoteFolders, expenses] = await Promise.all([
       Task.find({
         userId,
-        status: { $ne: 'DELETED' },
+        status: { $nin: ['DELETED', 'PURGED'] },
         deadline: { $gte: startOfMonth, $lte: endOfMonth }
       }).select('status deadline'),
       Task.countDocuments({
         userId,
-        status: { $ne: 'DELETED' },
+        status: { $nin: ['DELETED', 'PURGED'] },
         deadline: null
       }),
       Habit.find({
         userId,
         isActive: true,
-        status: { $ne: 'DELETED' }
+        status: { $nin: ['DELETED', 'PURGED'] }
       }).select('_id frequency'),
       HabitLog.find({
         userId,
@@ -97,16 +97,16 @@ exports.getMonthlyCalendar = async (req, res) => {
       }).select('habitId checkinDate'),
       NoteFolder.find({
         userId,
-        status: { $ne: 'DELETED' },
+        status: { $nin: ['DELETED', 'PURGED'] },
         createdAt: { $gte: startOfMonth, $lte: endOfMonth }
       }).select('_id createdAt'),
       NoteFolder.countDocuments({
         userId,
-        status: { $ne: 'DELETED' }
+        status: { $nin: ['DELETED', 'PURGED'] }
       }),
       Expense.find({
         userId,
-        status: { $ne: 'DELETED' },
+        status: { $nin: ['DELETED', 'PURGED'] },
         transactionDate: { $gte: startOfMonth, $lte: endOfMonth }
       }).select('amount type transactionDate')
     ]);
@@ -115,7 +115,7 @@ exports.getMonthlyCalendar = async (req, res) => {
     const folderNotes = monthFolderIds.length > 0
       ? await Note.find({
           userId,
-          status: { $ne: 'DELETED' },
+          status: { $nin: ['DELETED', 'PURGED'] },
           folderId: { $in: monthFolderIds }
         }).select('folderId')
       : [];
@@ -255,13 +255,13 @@ exports.getDayDetails = async (req, res) => {
     const [tasks, habits, habitLogs, noteFolders, expenses, categories] = await Promise.all([
       Task.find({
         userId,
-        status: { $ne: 'DELETED' },
+        status: { $nin: ['DELETED', 'PURGED'] },
         deadline: { $gte: startOfDay, $lte: endOfDay }
       }).sort({ deadline: 1, createdAt: -1 }),
       Habit.find({
         userId,
         isActive: true,
-        status: { $ne: 'DELETED' }
+        status: { $nin: ['DELETED', 'PURGED'] }
       }).sort({ createdAt: -1 }),
       HabitLog.find({
         userId,
@@ -269,19 +269,19 @@ exports.getDayDetails = async (req, res) => {
       }).select('habitId checkinDate completedAt'),
       NoteFolder.find({
         userId,
-        status: { $ne: 'DELETED' },
+        status: { $nin: ['DELETED', 'PURGED'] },
         createdAt: { $gte: startOfDay, $lte: endOfDay }
       }).sort({ name: 1 }),
       Expense.find({
         userId,
-        status: { $ne: 'DELETED' },
+        status: { $nin: ['DELETED', 'PURGED'] },
         transactionDate: { $gte: startOfDay, $lte: endOfDay }
       })
         .sort({ transactionDate: -1, createdAt: -1 })
         .populate('categoryId', 'name icon color type'),
       Category.find({
         userId,
-        status: { $ne: 'DELETED' }
+        status: { $nin: ['DELETED', 'PURGED'] }
       }).sort({ name: 1 })
     ]);
 
@@ -289,7 +289,7 @@ exports.getDayDetails = async (req, res) => {
     const notes = dayFolderIds.length > 0
       ? await Note.find({
           userId,
-          status: { $ne: 'DELETED' },
+          status: { $nin: ['DELETED', 'PURGED'] },
           folderId: { $in: dayFolderIds }
         })
           .sort({ isPinned: -1, updatedAt: -1 })

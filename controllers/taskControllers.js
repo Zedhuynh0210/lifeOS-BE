@@ -147,7 +147,7 @@ exports.updateTask = async (req, res) => {
     const { title, description, priority, deadline, tag, tags, subtasks } = req.body;
 
     // Fetch task and ensure it belongs to authenticated user
-    const task = await Task.findOne({ _id: id, userId: req.user._id });
+    const task = await Task.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!task) {
       return res.status(404).json({
         success: false,
@@ -299,7 +299,7 @@ exports.updateTaskStatus = async (req, res) => {
     }
 
     // Fetch task and ensure it belongs to authenticated user
-    const task = await Task.findOne({ _id: id, userId: req.user._id });
+    const task = await Task.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!task) {
       return res.status(404).json({
         success: false,
@@ -350,7 +350,7 @@ exports.getTaskAnalytics = async (req, res) => {
       return res.status(200).json(cached);
     }
 
-    const tasks = await Task.find({ userId, status: { $ne: 'DELETED' } });
+    const tasks = await Task.find({ userId, status: { $nin: ['DELETED', 'PURGED'] } });
 
     let todoCount = 0;
     let inProgressCount = 0;
@@ -408,10 +408,13 @@ exports.getTasks = async (req, res) => {
 
     // Filter by status
     if (req.query.status) {
-      const statuses = req.query.status.split(',').map(s => s.trim().toUpperCase());
-      filter.status = { $in: statuses };
+      const statuses = req.query.status
+        .split(',')
+        .map(s => s.trim().toUpperCase())
+        .filter(s => s !== 'PURGED');
+      filter.status = statuses.length > 0 ? { $in: statuses } : '__NONE__';
     } else {
-      filter.status = { $ne: 'DELETED' };
+      filter.status = { $nin: ['DELETED', 'PURGED'] };
     }
 
     // Filter by priority
@@ -529,7 +532,7 @@ exports.getTaskById = async (req, res) => {
       return res.status(200).json(cached);
     }
 
-    const task = await Task.findOne({ _id: id, userId });
+    const task = await Task.findOne({ _id: id, userId, status: { $ne: 'PURGED' } });
 
     if (!task) {
       return res.status(404).json({
@@ -565,7 +568,7 @@ exports.checkDeadlines = async (req, res) => {
 
     const tasks = await Task.find({
       userId: req.user._id,
-      status: { $nin: ['DONE', 'DELETED'] },
+      status: { $nin: ['DONE', 'DELETED', 'PURGED'] },
       deadline: { $ne: null }
     });
 
@@ -661,7 +664,7 @@ exports.deleteTask = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const task = await Task.findOne({ _id: id, userId: req.user._id });
+    const task = await Task.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
 
     if (!task) {
       return res.status(404).json({
@@ -706,7 +709,7 @@ exports.restoreTask = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const task = await Task.findOne({ _id: id, userId: req.user._id });
+    const task = await Task.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
 
     if (!task) {
       return res.status(404).json({
@@ -746,6 +749,49 @@ exports.restoreTask = async (req, res) => {
   }
 };
 
+// DELETE /tasks/:id/purge (Hide soft-deleted task permanently from user view while keeping DB record)
+exports.purgeTask = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const task = await Task.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
+    if (!task) {
+      return res.status(404).json({
+        success: false,
+        message: 'Task not found.'
+      });
+    }
+
+    if (task.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Task must be soft-deleted before it can be purged.'
+      });
+    }
+
+    task.status = 'PURGED';
+    task.purgedAt = new Date();
+    await task.save();
+    await clearUserCache('tasks', req.user._id);
+    if (task.deadline) {
+      triggerRealtimeDeadlineSync(req.user._id);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Task permanently removed from your view.'
+    });
+
+  } catch (error) {
+    console.error('Purge task error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while purging task.',
+      error: error.message
+    });
+  }
+};
+
 // Add a subtask to a task
 exports.addSubtask = async (req, res) => {
   try {
@@ -759,7 +805,7 @@ exports.addSubtask = async (req, res) => {
       });
     }
 
-    const task = await Task.findOne({ _id: id, userId: req.user._id });
+    const task = await Task.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!task) {
       return res.status(404).json({
         success: false,
@@ -799,7 +845,7 @@ exports.updateSubtask = async (req, res) => {
     const { id, subtaskId } = req.params;
     const { title, isCompleted } = req.body;
 
-    const task = await Task.findOne({ _id: id, userId: req.user._id });
+    const task = await Task.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!task) {
       return res.status(404).json({
         success: false,
@@ -852,7 +898,7 @@ exports.deleteSubtask = async (req, res) => {
   try {
     const { id, subtaskId } = req.params;
 
-    const task = await Task.findOne({ _id: id, userId: req.user._id });
+    const task = await Task.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!task) {
       return res.status(404).json({
         success: false,
@@ -900,7 +946,7 @@ exports.getTasksDashboard = async (req, res) => {
     const now = new Date();
 
     // 1. Get all user tasks (excluding soft-deleted)
-    const tasks = await Task.find({ userId, status: { $ne: 'DELETED' } });
+    const tasks = await Task.find({ userId, status: { $nin: ['DELETED', 'PURGED'] } });
 
     let todoCount = 0;
     let inProgressCount = 0;
@@ -945,7 +991,7 @@ exports.getTasksDashboard = async (req, res) => {
     // 2. Fetch 5 upcoming tasks (not DONE, not DELETED, deadline >= now, sorted by deadline ascending)
     const upcomingTasks = await Task.find({
       userId,
-      status: { $nin: ['DONE', 'DELETED'] },
+      status: { $nin: ['DONE', 'DELETED', 'PURGED'] },
       deadline: { $gte: now }
     })
       .sort({ deadline: 1 })
@@ -954,7 +1000,7 @@ exports.getTasksDashboard = async (req, res) => {
     // 3. Fetch 5 recent tasks (DONE or deadline < now, excluding soft-deleted, sorted by most recently updated)
     const recentTasks = await Task.find({
       userId,
-      status: { $ne: 'DELETED' },
+      status: { $nin: ['DELETED', 'PURGED'] },
       $or: [
         { status: 'DONE' },
         { deadline: { $ne: null, $lt: now } }

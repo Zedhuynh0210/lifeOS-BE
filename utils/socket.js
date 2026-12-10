@@ -41,7 +41,7 @@ async function emitUnreadCount(userId) {
     const unreadCount = await Notification.countDocuments({
       userId,
       isRead: false,
-      status: { $ne: 'DELETED' }
+      status: { $nin: ['DELETED', 'PURGED'] }
     });
     emitToUser(userId, 'notification:unread_count', { unreadCount });
   } catch (err) {
@@ -59,7 +59,7 @@ async function emitNewNotification(userId, notification) {
 }
 
 /**
- * Emit notification state changes (read, read_all, deleted, restored) across tabs/devices.
+ * Emit notification state changes (read, read_all, deleted, restored, purged) across tabs/devices.
  */
 async function emitNotificationUpdated(userId, payload) {
   if (!io || !userId) return;
@@ -88,7 +88,7 @@ async function checkAndEmitTaskDeadlines(userId) {
 
   const tasks = await Task.find({
     userId,
-    status: { $nin: ['DONE', 'DELETED'] },
+    status: { $nin: ['DONE', 'DELETED', 'PURGED'] },
     deadline: { $ne: null }
   });
 

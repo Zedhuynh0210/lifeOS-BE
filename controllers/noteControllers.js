@@ -49,7 +49,7 @@ exports.createNote = async (req, res) => {
 
     // Validate folderId if provided
     if (folderId) {
-      const folder = await NoteFolder.findOne({ _id: folderId, userId: req.user._id, status: { $ne: 'DELETED' } });
+      const folder = await NoteFolder.findOne({ _id: folderId, userId: req.user._id, status: { $nin: ['DELETED', 'PURGED'] } });
       if (!folder) {
         return res.status(404).json({
           success: false,
@@ -104,7 +104,7 @@ exports.uploadNoteAttachment = async (req, res) => {
     }
 
     // Find note and ensure ownership
-    const note = await Note.findOne({ _id: id, userId: req.user._id });
+    const note = await Note.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!note) {
       // Clean up uploaded file
       if (fs.existsSync(req.file.path)) {
@@ -196,9 +196,10 @@ exports.getNotes = async (req, res) => {
 
     // Filter by status
     if (req.query.status) {
-      filter.status = req.query.status.toUpperCase();
+      const requestedStatus = req.query.status.toUpperCase();
+      filter.status = requestedStatus === 'PURGED' ? '__NONE__' : requestedStatus;
     } else {
-      filter.status = { $ne: 'DELETED' };
+      filter.status = { $nin: ['DELETED', 'PURGED'] };
     }
 
     // Filter by tags (comma-separated or single)
@@ -295,7 +296,7 @@ exports.getNoteById = async (req, res) => {
       return res.status(200).json(cached);
     }
 
-    const note = await Note.findOne({ _id: id, userId }).populate('folderId', 'name color');
+    const note = await Note.findOne({ _id: id, userId, status: { $ne: 'PURGED' } }).populate('folderId', 'name color');
     if (!note) {
       return res.status(404).json({
         success: false,
@@ -327,7 +328,7 @@ exports.updateNote = async (req, res) => {
     const { id } = req.params;
     const { title, content, folderId, date, tags, isPinned } = req.body;
 
-    const note = await Note.findOne({ _id: id, userId: req.user._id });
+    const note = await Note.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!note) {
       return res.status(404).json({
         success: false,
@@ -358,7 +359,7 @@ exports.updateNote = async (req, res) => {
       if (folderId === null || folderId === '' || folderId === 'null') {
         note.folderId = null;
       } else {
-        const folder = await NoteFolder.findOne({ _id: folderId, userId: req.user._id, status: { $ne: 'DELETED' } });
+        const folder = await NoteFolder.findOne({ _id: folderId, userId: req.user._id, status: { $nin: ['DELETED', 'PURGED'] } });
         if (!folder) {
           return res.status(404).json({
             success: false,
@@ -412,7 +413,7 @@ exports.deleteNote = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const note = await Note.findOne({ _id: id, userId: req.user._id });
+    const note = await Note.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!note) {
       return res.status(404).json({
         success: false,
@@ -453,7 +454,7 @@ exports.restoreNote = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const note = await Note.findOne({ _id: id, userId: req.user._id });
+    const note = await Note.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!note) {
       return res.status(404).json({
         success: false,
@@ -495,7 +496,7 @@ exports.pinNote = async (req, res) => {
     const { id } = req.params;
     const { isPinned } = req.body;
 
-    const note = await Note.findOne({ _id: id, userId: req.user._id });
+    const note = await Note.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!note) {
       return res.status(404).json({
         success: false,
@@ -576,7 +577,7 @@ exports.moveNotesToFolder = async (req, res) => {
       const sourceFolder = await NoteFolder.findOne({
         _id: normalizedSourceId,
         userId,
-        status: { $ne: 'DELETED' }
+        status: { $nin: ['DELETED', 'PURGED'] }
       });
       if (!sourceFolder) {
         return res.status(404).json({
@@ -592,7 +593,7 @@ exports.moveNotesToFolder = async (req, res) => {
       targetFolder = await NoteFolder.findOne({
         _id: normalizedTargetId,
         userId,
-        status: { $ne: 'DELETED' }
+        status: { $nin: ['DELETED', 'PURGED'] }
       });
       if (!targetFolder) {
         return res.status(404).json({
@@ -604,7 +605,7 @@ exports.moveNotesToFolder = async (req, res) => {
 
     const filter = {
       userId,
-      status: { $ne: 'DELETED' }
+      status: { $nin: ['DELETED', 'PURGED'] }
     };
 
     if (hasNoteIds) {
@@ -642,6 +643,46 @@ exports.moveNotesToFolder = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while moving notes to folder.',
+      error: error.message
+    });
+  }
+};
+
+// DELETE /notes/:id/purge (Hide soft-deleted note permanently from user view while keeping DB record)
+exports.purgeNote = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const note = await Note.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
+    if (!note) {
+      return res.status(404).json({
+        success: false,
+        message: 'Note not found.'
+      });
+    }
+
+    if (note.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Note must be soft-deleted before it can be purged.'
+      });
+    }
+
+    note.status = 'PURGED';
+    note.purgedAt = new Date();
+    await note.save();
+    await clearUserCache('notes', req.user._id);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Note permanently removed from your view.'
+    });
+
+  } catch (error) {
+    console.error('Purge note error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while purging note.',
       error: error.message
     });
   }

@@ -139,9 +139,10 @@ exports.getHabits = async (req, res) => {
 
     // Filter by status
     if (req.query.status) {
-      filter.status = req.query.status.toUpperCase();
+      const requestedStatus = req.query.status.toUpperCase();
+      filter.status = requestedStatus === 'PURGED' ? '__NONE__' : requestedStatus;
     } else {
-      filter.status = { $ne: 'DELETED' };
+      filter.status = { $nin: ['DELETED', 'PURGED'] };
     }
 
     // Filter by frequency
@@ -216,7 +217,7 @@ exports.getHabitById = async (req, res) => {
       return res.status(200).json(cached);
     }
 
-    const habit = await Habit.findOne({ _id: id, userId });
+    const habit = await Habit.findOne({ _id: id, userId, status: { $ne: 'PURGED' } });
 
     if (!habit) {
       return res.status(404).json({
@@ -249,7 +250,7 @@ exports.updateHabit = async (req, res) => {
     const { id } = req.params;
     const { name, description, color, frequency, targetCount, currentStreak, longestStreak, isActive } = req.body;
 
-    const habit = await Habit.findOne({ _id: id, userId: req.user._id });
+    const habit = await Habit.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!habit) {
       if (req.file && fs.existsSync(req.file.path)) {
         fs.unlinkSync(req.file.path);
@@ -424,7 +425,7 @@ exports.deleteHabit = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const habit = await Habit.findOne({ _id: id, userId: req.user._id });
+    const habit = await Habit.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
 
     if (!habit) {
       return res.status(404).json({
@@ -467,7 +468,7 @@ exports.restoreHabit = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const habit = await Habit.findOne({ _id: id, userId: req.user._id });
+    const habit = await Habit.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!habit) {
       return res.status(404).json({
         success: false,
@@ -499,6 +500,47 @@ exports.restoreHabit = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while restoring habit.',
+      error: error.message
+    });
+  }
+};
+
+// DELETE /habits/:id/purge (Hide soft-deleted habit permanently from user view while keeping DB record)
+exports.purgeHabit = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const habit = await Habit.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
+    if (!habit) {
+      return res.status(404).json({
+        success: false,
+        message: 'Habit not found.'
+      });
+    }
+
+    if (habit.status !== 'DELETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Habit must be soft-deleted before it can be purged.'
+      });
+    }
+
+    habit.status = 'PURGED';
+    habit.isActive = false;
+    habit.purgedAt = new Date();
+    await habit.save();
+    await clearUserCache('habits', req.user._id);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Habit permanently removed from your view.'
+    });
+
+  } catch (error) {
+    console.error('Purge habit error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while purging habit.',
       error: error.message
     });
   }
@@ -639,7 +681,7 @@ const recalculateStreak = async (habitId) => {
 // Core logic for habit check-in, shared by checkinHabit and createHabitLog
 const handleCheckin = async (req, res, habitId, inputDate) => {
   try {
-    const habit = await Habit.findOne({ _id: habitId, userId: req.user._id });
+    const habit = await Habit.findOne({ _id: habitId, userId: req.user._id, status: { $ne: 'PURGED' } });
     if (!habit) {
       return res.status(404).json({
         success: false,
@@ -793,7 +835,7 @@ exports.getHabitStatistics = async (req, res) => {
       return res.status(200).json(cached);
     }
 
-    const habit = await Habit.findOne({ _id: id, userId });
+    const habit = await Habit.findOne({ _id: id, userId, status: { $ne: 'PURGED' } });
     if (!habit) {
       return res.status(404).json({
         success: false,
@@ -910,8 +952,8 @@ exports.getHabitsDashboard = async (req, res) => {
     }
 
     // 1. Get all active habits (excluding soft-deleted)
-    const activeHabits = await Habit.find({ userId, isActive: true, status: { $ne: 'DELETED' } });
-    const totalHabits = await Habit.countDocuments({ userId, status: { $ne: 'DELETED' } });
+    const activeHabits = await Habit.find({ userId, isActive: true, status: { $nin: ['DELETED', 'PURGED'] } });
+    const totalHabits = await Habit.countDocuments({ userId, status: { $nin: ['DELETED', 'PURGED'] } });
 
     // 2. Calculate today's daily habits progress
     const now = new Date();
