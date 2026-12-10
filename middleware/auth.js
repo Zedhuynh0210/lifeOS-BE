@@ -16,12 +16,21 @@ const authenticateToken = async (req, res, next) => {
 
     // Verify token
     const decoded = jwt.verify(token, process.env.JWT_SECRET || 'super_secret_key_lifeos_2026');
-    
+
+    if (decoded.type === 'refresh') {
+      return res.status(401).json({
+        success: false,
+        code: 'INVALID_TOKEN',
+        message: 'Refresh token cannot be used to access protected resources.'
+      });
+    }
+
     // Find the user associated with this token
     const user = await User.findById(decoded.id).select('-password');
     if (!user) {
       return res.status(401).json({
         success: false,
+        code: 'INVALID_TOKEN',
         message: 'Invalid token. User not found.'
       });
     }
@@ -30,9 +39,18 @@ const authenticateToken = async (req, res, next) => {
     req.user = user;
     next();
   } catch (error) {
+    if (error.name === 'TokenExpiredError') {
+      return res.status(401).json({
+        success: false,
+        code: 'TOKEN_EXPIRED',
+        message: 'Access token has expired. Please refresh your token.'
+      });
+    }
+
     console.error('Authentication error:', error);
-    return res.status(403).json({
+    return res.status(401).json({
       success: false,
+      code: 'INVALID_TOKEN',
       message: 'Invalid or expired token.',
       error: error.message
     });

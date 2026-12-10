@@ -195,6 +195,10 @@ function initSocket(httpServer, corsOptions = {}) {
         process.env.JWT_SECRET || 'super_secret_key_lifeos_2026'
       );
 
+      if (decoded.type === 'refresh') {
+        return next(new Error('Authentication error: Refresh token cannot be used for socket connection.'));
+      }
+
       const user = await User.findById(decoded.id).select('-password');
       if (!user) {
         return next(new Error('Authentication error: User not found.'));

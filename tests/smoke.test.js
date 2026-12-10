@@ -126,6 +126,25 @@ test('Express app serves /health and protects /tasks with auth middleware', asyn
       headers: { Origin: 'https://unauthorized-origin.example' },
     });
     assert.equal(blockedCorsRes.status, 403);
+
+    // Refresh token endpoint validation (missing & invalid)
+    const missingRefreshRes = await fetch(`${baseUrl}/users/refresh-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(missingRefreshRes.status, 400);
+    const missingRefreshBody = await missingRefreshRes.json();
+    assert.equal(missingRefreshBody.code, 'REFRESH_TOKEN_REQUIRED');
+
+    const invalidRefreshRes = await fetch(`${baseUrl}/users/refresh-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: 'not-a-valid-jwt' }),
+    });
+    assert.equal(invalidRefreshRes.status, 401);
+    const invalidRefreshBody = await invalidRefreshRes.json();
+    assert.equal(invalidRefreshBody.code, 'REFRESH_TOKEN_INVALID');
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

@@ -71,6 +71,26 @@ const userSchema = new mongoose.Schema({
   phone: {
     type: String,
     default: null
+  },
+  refreshTokens: {
+    type: [
+      {
+        tokenHash: {
+          type: String,
+          required: true
+        },
+        expiresAt: {
+          type: Date,
+          required: true
+        },
+        createdAt: {
+          type: Date,
+          default: Date.now
+        }
+      }
+    ],
+    default: [],
+    select: false
   }
 }, {
   timestamps: true

@@ -179,7 +179,16 @@ const upload = require('../middleware/upload');
  *                   example: Email verified successfully.
  *                 token:
  *                   type: string
+ *                   description: Short-lived JWT Access Token (expires in 15 minutes)
  *                   example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+ *                 refreshToken:
+ *                   type: string
+ *                   description: Long-lived JWT Refresh Token (expires in 7 days, also set as HttpOnly cookie)
+ *                   example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+ *                 expiresIn:
+ *                   type: integer
+ *                   description: Access token lifetime in seconds (900 = 15 minutes)
+ *                   example: 900
  *       400:
  *         description: Invalid/expired OTP code, or email already verified
  *       404:
@@ -269,7 +278,16 @@ const upload = require('../middleware/upload');
  *                   example: Login successful.
  *                 token:
  *                   type: string
+ *                   description: Short-lived JWT Access Token (expires in 15 minutes)
  *                   example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+ *                 refreshToken:
+ *                   type: string
+ *                   description: Long-lived JWT Refresh Token (expires in 7 days, also set as HttpOnly cookie)
+ *                   example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+ *                 expiresIn:
+ *                   type: integer
+ *                   description: Access token lifetime in seconds (900 = 15 minutes)
+ *                   example: 900
  *       400:
  *         description: Missing email or password
  *       401:
@@ -299,6 +317,59 @@ router.post('/register', userController.register);
 router.post('/verify-email', userController.verifyEmail);
 router.post('/resend-otp', userController.resendOtp);
 router.post('/login', userController.login);
+
+/**
+ * @swagger
+ * /users/refresh-token:
+ *   post:
+ *     summary: Refresh Access Token using a valid Refresh Token
+ *     description: Issues a new short-lived Access Token (max 15 minutes) and rotates the Refresh Token (revokes the old one and returns a new one). Accepts `refreshToken` from either the JSON request body or the `refreshToken` HttpOnly cookie.
+ *     tags: [Users]
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               refreshToken:
+ *                 type: string
+ *                 description: Refresh token received from login / verify-email / google-login (optional if sent via HttpOnly cookie)
+ *                 example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+ *     responses:
+ *       200:
+ *         description: Access token refreshed successfully (Refresh Token rotated)
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: Token refreshed successfully.
+ *                 token:
+ *                   type: string
+ *                   description: New Access Token (expires in 15 minutes)
+ *                   example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+ *                 refreshToken:
+ *                   type: string
+ *                   description: New rotated Refresh Token (expires in 7 days)
+ *                   example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+ *                 expiresIn:
+ *                   type: integer
+ *                   description: Access token lifetime in seconds (900 = 15 minutes)
+ *                   example: 900
+ *       400:
+ *         description: Refresh token is missing
+ *       401:
+ *         description: Refresh token is invalid, expired, or revoked
+ *       500:
+ *         description: Server error while refreshing token
+ */
+router.post('/refresh-token', userController.refreshToken);
 
 /**
  * @swagger
@@ -585,7 +656,16 @@ router.put('/change-password', authenticateToken, userController.changePassword)
  *                   example: Google login successful.
  *                 token:
  *                   type: string
+ *                   description: Short-lived JWT Access Token (expires in 15 minutes)
  *                   example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+ *                 refreshToken:
+ *                   type: string
+ *                   description: Long-lived JWT Refresh Token (expires in 7 days, also set as HttpOnly cookie)
+ *                   example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+ *                 expiresIn:
+ *                   type: integer
+ *                   description: Access token lifetime in seconds (900 = 15 minutes)
+ *                   example: 900
  *       400:
  *         description: Missing or invalid Google ID Token
  *       500:
@@ -648,10 +728,25 @@ router.put('/set-password', authenticateToken, userController.setPassword);
  * @swagger
  * /users/logout:
  *   post:
- *     summary: Log out the current user (invalidate session client-side)
+ *     summary: Log out the current user and revoke refresh token(s)
+ *     description: Revokes the provided refreshToken (from body or HttpOnly cookie), or revokes all active sessions if `allDevices` is true or no refreshToken is provided.
  *     tags: [Users]
  *     security:
  *       - bearerAuth: []
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               refreshToken:
+ *                 type: string
+ *                 description: Optional specific refresh token to revoke (if omitted and no cookie, revokes all sessions)
+ *               allDevices:
+ *                 type: boolean
+ *                 description: Set true to log out from all devices
+ *                 example: false
  *     responses:
  *       200:
  *         description: Logout successful

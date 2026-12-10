@@ -1,4 +1,5 @@
 const User = require('../models/User');
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const { sendEmail } = require('../utils/email');
@@ -7,13 +8,87 @@ const fs = require('fs');
 const { OAuth2Client } = require('google-auth-library');
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
-// Helper to generate JWT token
-const generateToken = (userId) => {
+const JWT_ACCESS_SECRET = process.env.JWT_SECRET || 'super_secret_key_lifeos_2026';
+const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || `${JWT_ACCESS_SECRET}_refresh`;
+const ACCESS_TOKEN_EXPIRES_IN = '15m';
+const ACCESS_TOKEN_EXPIRES_SECONDS = 15 * 60; // 900 seconds (15 minutes max)
+const REFRESH_TOKEN_EXPIRES_IN = process.env.JWT_REFRESH_EXPIRES_IN || '7d';
+const REFRESH_TOKEN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const MAX_ACTIVE_SESSIONS = 10;
+
+const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
+
+const getClearRefreshCookieOptions = () => {
+  const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER_EXTERNAL_URL);
+  return {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: isProd ? 'none' : 'lax',
+    path: '/users'
+  };
+};
+
+const getRefreshCookieOptions = () => ({
+  ...getClearRefreshCookieOptions(),
+  maxAge: REFRESH_TOKEN_MAX_AGE_MS
+});
+
+// Helper to generate short-lived Access Token (max 15 minutes)
+const generateAccessToken = (userId) => {
   return jwt.sign(
-    { id: userId },
-    process.env.JWT_SECRET || 'super_secret_key_lifeos_2026',
-    { expiresIn: '7d' }
+    { id: userId, type: 'access' },
+    JWT_ACCESS_SECRET,
+    { expiresIn: ACCESS_TOKEN_EXPIRES_IN }
   );
+};
+
+// Helper to generate long-lived Refresh Token (7 days)
+const generateRefreshToken = (userId) => {
+  return jwt.sign(
+    { id: userId, jti: crypto.randomUUID(), type: 'refresh' },
+    JWT_REFRESH_SECRET,
+    { expiresIn: REFRESH_TOKEN_EXPIRES_IN }
+  );
+};
+
+// Issue a fresh Access + Refresh token pair, persist hashed refresh token, and set HttpOnly cookie
+const issueAuthTokens = async (userId, res, { excludeTokenHash = null } = {}) => {
+  const token = generateAccessToken(userId);
+  const refreshToken = generateRefreshToken(userId);
+  const decodedRefresh = jwt.decode(refreshToken);
+  const expiresAt = decodedRefresh?.exp
+    ? new Date(decodedRefresh.exp * 1000)
+    : new Date(Date.now() + REFRESH_TOKEN_MAX_AGE_MS);
+
+  const now = new Date();
+  const userDoc = await User.findById(userId).select('refreshTokens');
+  const existingTokens = Array.isArray(userDoc?.refreshTokens) ? userDoc.refreshTokens : [];
+
+  const activeTokens = existingTokens.filter((entry) => {
+    if (!entry || !entry.tokenHash || !entry.expiresAt) return false;
+    if (entry.expiresAt <= now) return false;
+    if (excludeTokenHash && entry.tokenHash === excludeTokenHash) return false;
+    return true;
+  });
+
+  activeTokens.push({
+    tokenHash: hashToken(refreshToken),
+    expiresAt,
+    createdAt: now
+  });
+
+  const trimmedTokens = activeTokens.slice(-MAX_ACTIVE_SESSIONS);
+  await User.updateOne({ _id: userId }, { $set: { refreshTokens: trimmedTokens } });
+
+  if (res && typeof res.cookie === 'function') {
+    res.cookie('refreshToken', refreshToken, getRefreshCookieOptions());
+  }
+
+  return {
+    token,
+    refreshToken,
+    expiresIn: ACCESS_TOKEN_EXPIRES_SECONDS
+  };
 };
 
 // Helper to send verification OTP email
@@ -172,13 +247,15 @@ exports.verifyEmail = async (req, res) => {
       console.error('Failed to send welcome email in background:', emailError);
     });
 
-    // Generate token
-    const token = generateToken(user._id);
+    // Generate access & refresh tokens
+    const { token, refreshToken, expiresIn } = await issueAuthTokens(user._id, res);
 
     return res.status(200).json({
       success: true,
       message: 'Email verified successfully.',
-      token
+      token,
+      refreshToken,
+      expiresIn
     });
 
   } catch (error) {
@@ -291,13 +368,15 @@ exports.login = async (req, res) => {
       });
     }
 
-    // Generate JWT token
-    const token = generateToken(user._id);
+    // Generate access & refresh tokens
+    const { token, refreshToken, expiresIn } = await issueAuthTokens(user._id, res);
 
     return res.status(200).json({
       success: true,
       message: 'Login successful.',
-      token
+      token,
+      refreshToken,
+      expiresIn
     });
 
   } catch (error) {
@@ -415,6 +494,9 @@ exports.resetPassword = async (req, res) => {
     if (!user.isVerified) {
       user.isVerified = true;
     }
+
+    // Revoke all existing refresh tokens on password reset
+    user.refreshTokens = [];
 
     await user.save();
 
@@ -626,6 +708,8 @@ exports.changePassword = async (req, res) => {
     // Hash the new password
     const salt = await bcrypt.genSalt(10);
     user.password = await bcrypt.hash(newPassword, salt);
+    // Revoke all existing refresh tokens on password change
+    user.refreshTokens = [];
 
     await user.save();
 
@@ -704,14 +788,16 @@ exports.loginGoogle = async (req, res) => {
         await user.save();
       }
       
-      // Generate JWT token for existing user
-      const token = generateToken(user._id);
+      // Generate access & refresh tokens for existing user
+      const { token, refreshToken, expiresIn } = await issueAuthTokens(user._id, res);
 
       return res.status(200).json({
         success: true,
         message: 'Google login successful.',
         isVerified: true,
-        token
+        token,
+        refreshToken,
+        expiresIn
       });
     } else {
       // Generate 6-digit OTP
@@ -806,11 +892,110 @@ exports.setPassword = async (req, res) => {
   }
 };
 
-// Log out the current user
+// Refresh Access Token using Refresh Token (with rotation)
+exports.refreshToken = async (req, res) => {
+  try {
+    const incomingRefreshToken = req.body?.refreshToken || req.cookies?.refreshToken;
+
+    if (!incomingRefreshToken || typeof incomingRefreshToken !== 'string') {
+      return res.status(400).json({
+        success: false,
+        code: 'REFRESH_TOKEN_REQUIRED',
+        message: 'Refresh token is required.'
+      });
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(incomingRefreshToken, JWT_REFRESH_SECRET);
+    } catch (err) {
+      res.clearCookie('refreshToken', getClearRefreshCookieOptions());
+      return res.status(401).json({
+        success: false,
+        code: err.name === 'TokenExpiredError' ? 'REFRESH_TOKEN_EXPIRED' : 'REFRESH_TOKEN_INVALID',
+        message: err.name === 'TokenExpiredError'
+          ? 'Refresh token has expired. Please log in again.'
+          : 'Invalid refresh token.'
+      });
+    }
+
+    if (decoded.type !== 'refresh' || !decoded.id) {
+      res.clearCookie('refreshToken', getClearRefreshCookieOptions());
+      return res.status(401).json({
+        success: false,
+        code: 'REFRESH_TOKEN_INVALID',
+        message: 'Invalid refresh token.'
+      });
+    }
+
+    const user = await User.findById(decoded.id).select('+refreshTokens');
+    if (!user || user.status === 'DELETED') {
+      res.clearCookie('refreshToken', getClearRefreshCookieOptions());
+      return res.status(401).json({
+        success: false,
+        code: 'REFRESH_TOKEN_INVALID',
+        message: 'User not found or account is inactive.'
+      });
+    }
+
+    const incomingHash = hashToken(incomingRefreshToken);
+    const now = new Date();
+    const matchedSession = (user.refreshTokens || []).find(
+      (entry) => entry.tokenHash === incomingHash && entry.expiresAt > now
+    );
+
+    if (!matchedSession) {
+      res.clearCookie('refreshToken', getClearRefreshCookieOptions());
+      return res.status(401).json({
+        success: false,
+        code: 'REFRESH_TOKEN_REVOKED',
+        message: 'Refresh token has been revoked or already used. Please log in again.'
+      });
+    }
+
+    // Rotate refresh token: revoke old token and issue a fresh pair
+    const { token, refreshToken, expiresIn } = await issueAuthTokens(user._id, res, {
+      excludeTokenHash: incomingHash
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Token refreshed successfully.',
+      token,
+      refreshToken,
+      expiresIn
+    });
+  } catch (error) {
+    console.error('Refresh token error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while refreshing token.',
+      error: error.message
+    });
+  }
+};
+
+// Log out the current user and revoke refresh token(s)
 exports.logout = async (req, res) => {
   try {
-    // In stateless JWT systems, logout is mainly handled by the client deleting the token.
-    // The server simply returns a success response.
+    const incomingRefreshToken = req.body?.refreshToken || req.cookies?.refreshToken;
+    const allDevices = req.body?.allDevices === true;
+
+    if (allDevices || !incomingRefreshToken) {
+      await User.updateOne(
+        { _id: req.user._id },
+        { $set: { refreshTokens: [] } }
+      );
+    } else {
+      const incomingHash = hashToken(incomingRefreshToken);
+      await User.updateOne(
+        { _id: req.user._id },
+        { $pull: { refreshTokens: { tokenHash: incomingHash } } }
+      );
+    }
+
+    res.clearCookie('refreshToken', getClearRefreshCookieOptions());
+
     return res.status(200).json({
       success: true,
       message: 'Logged out successfully.'
