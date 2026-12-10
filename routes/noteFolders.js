@@ -34,12 +34,12 @@ const { authenticateToken } = require('../middleware/auth');
  *           description: Color code of the folder
  *         status:
  *           type: string
- *           enum: [ACTIVE, DELETED]
- *           description: Note folder status (DELETED indicates soft-deleted)
- *         deletedAt:
+ *           enum: [ACTIVE, PURGED]
+ *           description: Note folder status (PURGED hides the folder from all user-facing APIs while keeping the MongoDB record)
+ *         purgedAt:
  *           type: string
  *           format: date-time
- *           description: Timestamp when the folder was soft-deleted
+ *           description: Timestamp when the folder was purged
  *           nullable: true
  *         createdAt:
  *           type: string
@@ -103,12 +103,6 @@ router.post('/', authenticateToken, noteFolderController.createNoteFolder);
  *     security:
  *       - bearerAuth: []
  *     parameters:
- *       - in: query
- *         name: status
- *         schema:
- *           type: string
- *           enum: [ACTIVE, DELETED]
- *         description: Filter folders by status (defaults to non-deleted)
  *       - in: query
  *         name: date
  *         schema:
@@ -245,8 +239,8 @@ router.put('/:id', authenticateToken, noteFolderController.updateNoteFolder);
  * @swagger
  * /note-folders/{id}:
  *   delete:
- *     summary: Soft delete a note folder
- *     description: Marks the note folder as soft-deleted by setting status to DELETED and deletedAt timestamp. Cannot delete if the folder still contains active notes.
+ *     summary: Permanently hide a note folder by ID (direct purge)
+ *     description: Directly marks the note folder as PURGED with a purgedAt timestamp so it disappears from all user-facing APIs while remaining preserved in MongoDB. Cannot delete if the folder still contains active notes.
  *     tags: [NoteFolders]
  *     security:
  *       - bearerAuth: []
@@ -256,95 +250,7 @@ router.put('/:id', authenticateToken, noteFolderController.updateNoteFolder);
  *         required: true
  *         schema:
  *           type: string
- *         description: The MongoDB ID of the folder to soft delete
- *     responses:
- *       200:
- *         description: Note folder soft-deleted successfully
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                   example: true
- *                 message:
- *                   type: string
- *                   example: NoteFolder soft deleted successfully.
- *                 data:
- *                   $ref: '#/components/schemas/NoteFolder'
- *       400:
- *         description: NoteFolder is already soft-deleted or still contains active notes
- *       401:
- *         description: Access denied or invalid token
- *       404:
- *         description: Note folder not found
- *       500:
- *         description: Server error
- */
-router.delete('/:id', authenticateToken, noteFolderController.deleteNoteFolder);
-
-/**
- * @swagger
- * /note-folders/{id}/restore:
- *   patch:
- *     summary: Restore a soft-deleted note folder
- *     description: Restores a note folder from soft-deleted (DELETED) status back to ACTIVE.
- *     tags: [NoteFolders]
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *         description: The MongoDB ID of the soft-deleted note folder to restore
- *     responses:
- *       200:
- *         description: NoteFolder restored successfully
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                   example: true
- *                 message:
- *                   type: string
- *                   example: NoteFolder restored successfully.
- *                 data:
- *                   $ref: '#/components/schemas/NoteFolder'
- *       400:
- *         description: NoteFolder is not in soft-deleted status
- *       401:
- *         description: Access denied or invalid token
- *       404:
- *         description: Note folder not found
- *       409:
- *         description: A folder with the same name already exists
- *       500:
- *         description: Server error
- */
-router.patch('/:id/restore', authenticateToken, noteFolderController.restoreNoteFolder);
-
-/**
- * @swagger
- * /note-folders/{id}/purge:
- *   delete:
- *     summary: Permanently hide a soft-deleted note folder (soft-hard delete)
- *     description: Marks a note folder in DELETED status as PURGED with a purgedAt timestamp. The folder will no longer appear in any user-facing API (including Trash), while remaining preserved in MongoDB. Cannot purge if the folder still contains active notes.
- *     tags: [NoteFolders]
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *         description: The MongoDB ID of the soft-deleted note folder to purge
+ *         description: The MongoDB ID of the folder to delete
  *     responses:
  *       200:
  *         description: Note folder purged successfully
@@ -358,9 +264,9 @@ router.patch('/:id/restore', authenticateToken, noteFolderController.restoreNote
  *                   example: true
  *                 message:
  *                   type: string
- *                   example: NoteFolder permanently deleted from your view.
+ *                   example: NoteFolder permanently removed from your view.
  *       400:
- *         description: NoteFolder must be soft-deleted first or still contains active notes
+ *         description: NoteFolder still contains active notes
  *       401:
  *         description: Access denied or invalid token
  *       404:
@@ -368,6 +274,6 @@ router.patch('/:id/restore', authenticateToken, noteFolderController.restoreNote
  *       500:
  *         description: Server error
  */
-router.delete('/:id/purge', authenticateToken, noteFolderController.purgeNoteFolder);
+router.delete('/:id', authenticateToken, noteFolderController.deleteNoteFolder);
 
 module.exports = router;

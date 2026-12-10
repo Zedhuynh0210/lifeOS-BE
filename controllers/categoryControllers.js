@@ -77,20 +77,16 @@ exports.getCategories = async (req, res) => {
       return res.status(200).json(cached);
     }
 
-    const filter = { userId };
+    const filter = {
+      userId,
+      status: { $nin: ['DELETED', 'PURGED'] }
+    };
 
     if (req.query.type) {
       const typeUpper = req.query.type.toUpperCase();
       if (['INCOME', 'EXPENSE'].includes(typeUpper)) {
         filter.type = typeUpper;
       }
-    }
-
-    if (req.query.status) {
-      const requestedStatus = req.query.status.toUpperCase();
-      filter.status = requestedStatus === 'PURGED' ? '__NONE__' : requestedStatus;
-    } else {
-      filter.status = { $nin: ['DELETED', 'PURGED'] };
     }
 
     const categories = await Category.find(filter).sort({ name: 1 });
@@ -117,7 +113,7 @@ exports.getCategories = async (req, res) => {
 exports.getCategoryById = async (req, res) => {
   try {
     const { id } = req.params;
-    const category = await Category.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
+    const category = await Category.findOne({ _id: id, userId: req.user._id, status: { $nin: ['DELETED', 'PURGED'] } });
     if (!category) {
       return res.status(404).json({
         success: false,
@@ -146,18 +142,11 @@ exports.updateCategory = async (req, res) => {
     const { id } = req.params;
     const { name, icon, color, type } = req.body;
 
-    const category = await Category.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
+    const category = await Category.findOne({ _id: id, userId: req.user._id, status: { $nin: ['DELETED', 'PURGED'] } });
     if (!category) {
       return res.status(404).json({
         success: false,
         message: 'Category not found.'
-      });
-    }
-
-    if (category.status === 'DELETED') {
-      return res.status(400).json({
-        success: false,
-        message: 'Cannot update a soft-deleted category.'
       });
     }
 
@@ -230,132 +219,24 @@ exports.updateCategory = async (req, res) => {
   }
 };
 
-// DELETE /categories/:id (Soft delete category)
+// DELETE /categories/:id (Purge category directly from user view while keeping DB record)
 exports.deleteCategory = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const category = await Category.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
+    const category = await Category.findOne({
+      _id: id,
+      userId: req.user._id,
+      status: { $nin: ['DELETED', 'PURGED'] }
+    });
     if (!category) {
       return res.status(404).json({
         success: false,
         message: 'Category not found.'
-      });
-    }
-
-    if (category.status === 'DELETED') {
-      return res.status(400).json({
-        success: false,
-        message: 'Category is already soft-deleted.'
       });
     }
 
     // Check if category is referenced by any active Expense
-    const expenseCount = await Expense.countDocuments({ categoryId: id, status: { $nin: ['DELETED', 'PURGED'] } });
-    if (expenseCount > 0) {
-      return res.status(400).json({
-        success: false,
-        message: 'Cannot delete category because it contains active transaction records.'
-      });
-    }
-
-    category.status = 'DELETED';
-    category.deletedAt = new Date();
-    await category.save();
-    await clearUserCache('categories', req.user._id);
-
-    return res.status(200).json({
-      success: true,
-      message: 'Category soft deleted successfully.',
-      data: category
-    });
-
-  } catch (error) {
-    console.error('Delete category error:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Server error while deleting category.',
-      error: error.message
-    });
-  }
-};
-
-// Restore a soft-deleted category
-exports.restoreCategory = async (req, res) => {
-  try {
-    const { id } = req.params;
-
-    const category = await Category.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
-    if (!category) {
-      return res.status(404).json({
-        success: false,
-        message: 'Category not found.'
-      });
-    }
-
-    if (category.status !== 'DELETED') {
-      return res.status(400).json({
-        success: false,
-        message: 'Only soft-deleted categories can be restored.'
-      });
-    }
-
-    // Check for name conflict with an existing active category
-    const duplicate = await Category.findOne({
-      userId: req.user._id,
-      name: { $regex: new RegExp(`^${category.name.trim()}$`, 'i') },
-      type: category.type,
-      status: { $nin: ['DELETED', 'PURGED'] },
-      _id: { $ne: id }
-    });
-    if (duplicate) {
-      return res.status(409).json({
-        success: false,
-        message: `A category named "${category.name}" already exists for type ${category.type}. Please rename before restoring.`
-      });
-    }
-
-    category.status = 'ACTIVE';
-    category.deletedAt = null;
-    await category.save();
-    await clearUserCache('categories', req.user._id);
-
-    return res.status(200).json({
-      success: true,
-      message: 'Category restored successfully.',
-      data: category
-    });
-
-  } catch (error) {
-    console.error('Restore category error:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Server error while restoring category.',
-      error: error.message
-    });
-  }
-};
-
-// DELETE /categories/:id/purge (Hide soft-deleted category permanently from user view while keeping DB record)
-exports.purgeCategory = async (req, res) => {
-  try {
-    const { id } = req.params;
-
-    const category = await Category.findOne({ _id: id, userId: req.user._id, status: { $ne: 'PURGED' } });
-    if (!category) {
-      return res.status(404).json({
-        success: false,
-        message: 'Category not found.'
-      });
-    }
-
-    if (category.status !== 'DELETED') {
-      return res.status(400).json({
-        success: false,
-        message: 'Category must be soft-deleted before it can be purged.'
-      });
-    }
-
     const expenseCount = await Expense.countDocuments({
       categoryId: id,
       status: { $nin: ['DELETED', 'PURGED'] }
@@ -363,12 +244,14 @@ exports.purgeCategory = async (req, res) => {
     if (expenseCount > 0) {
       return res.status(400).json({
         success: false,
-        message: 'Cannot purge category because it is still referenced by active transaction records.'
+        message: 'Cannot delete category because it contains active transaction records.'
       });
     }
 
+    const now = new Date();
     category.status = 'PURGED';
-    category.purgedAt = new Date();
+    category.deletedAt = now;
+    category.purgedAt = now;
     await category.save();
     await clearUserCache('categories', req.user._id);
 
@@ -378,10 +261,10 @@ exports.purgeCategory = async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Purge category error:', error);
+    console.error('Delete category error:', error);
     return res.status(500).json({
       success: false,
-      message: 'Server error while purging category.',
+      message: 'Server error while deleting category.',
       error: error.message
     });
   }

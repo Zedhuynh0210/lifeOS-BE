@@ -42,12 +42,12 @@ const { authenticateToken } = require('../middleware/auth');
  *           description: Category type
  *         status:
  *           type: string
- *           enum: [ACTIVE, DELETED]
- *           description: Category status (DELETED indicates soft-deleted)
- *         deletedAt:
+ *           enum: [ACTIVE, PURGED]
+ *           description: Category status (PURGED hides the category from all user-facing APIs while keeping the MongoDB record)
+ *         purgedAt:
  *           type: string
  *           format: date-time
- *           description: Timestamp when the category was soft-deleted
+ *           description: Timestamp when the category was purged
  *           nullable: true
  *         createdAt:
  *           type: string
@@ -250,8 +250,8 @@ router.put('/:id', authenticateToken, categoryController.updateCategory);
  * @swagger
  * /categories/{id}:
  *   delete:
- *     summary: Soft delete a category by ID
- *     description: Marks the category as soft-deleted by setting status to DELETED. Category cannot be deleted if active transaction records exist.
+ *     summary: Permanently hide a category by ID (direct purge)
+ *     description: Directly marks the category as PURGED with a purgedAt timestamp so it disappears from all user-facing APIs while remaining preserved in MongoDB. Cannot delete if active transaction records exist.
  *     tags: [Categories]
  *     security:
  *       - bearerAuth: []
@@ -261,95 +261,7 @@ router.put('/:id', authenticateToken, categoryController.updateCategory);
  *         required: true
  *         schema:
  *           type: string
- *         description: The MongoDB ID of the category to soft delete
- *     responses:
- *       200:
- *         description: Category soft-deleted successfully
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                   example: true
- *                 message:
- *                   type: string
- *                   example: Category soft deleted successfully.
- *                 data:
- *                   $ref: '#/components/schemas/Category'
- *       400:
- *         description: Category contains active transaction records or already soft-deleted
- *       401:
- *         description: Access denied or invalid token
- *       404:
- *         description: Category not found
- *       500:
- *         description: Server error
- */
-router.delete('/:id', authenticateToken, categoryController.deleteCategory);
-
-/**
- * @swagger
- * /categories/{id}/restore:
- *   patch:
- *     summary: Restore a soft-deleted category
- *     description: Restores a category from soft-deleted (DELETED) status back to ACTIVE. Only soft-deleted categories can be restored. Returns 409 if a category with the same name already exists.
- *     tags: [Categories]
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *         description: The MongoDB ID of the soft-deleted category to restore
- *     responses:
- *       200:
- *         description: Category restored successfully
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                   example: true
- *                 message:
- *                   type: string
- *                   example: Category restored successfully.
- *                 data:
- *                   $ref: '#/components/schemas/Category'
- *       400:
- *         description: Category is not in soft-deleted status
- *       401:
- *         description: Access denied or invalid token
- *       404:
- *         description: Category not found
- *       409:
- *         description: Conflict - a category with the same name already exists
- *       500:
- *         description: Server error
- */
-router.patch('/:id/restore', authenticateToken, categoryController.restoreCategory);
-
-/**
- * @swagger
- * /categories/{id}/purge:
- *   delete:
- *     summary: Permanently hide a soft-deleted category (soft-hard delete)
- *     description: Marks a category in DELETED status as PURGED with a purgedAt timestamp. The category will no longer appear in any user-facing API (including Trash), while remaining preserved in MongoDB. Cannot purge if active transaction records exist.
- *     tags: [Categories]
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *         description: The MongoDB ID of the soft-deleted category to purge
+ *         description: The MongoDB ID of the category to delete
  *     responses:
  *       200:
  *         description: Category purged successfully
@@ -363,9 +275,9 @@ router.patch('/:id/restore', authenticateToken, categoryController.restoreCatego
  *                   example: true
  *                 message:
  *                   type: string
- *                   example: Category permanently deleted from your view.
+ *                   example: Category permanently removed from your view.
  *       400:
- *         description: Category must be soft-deleted first or still contains active transaction records
+ *         description: Category contains active transaction records
  *       401:
  *         description: Access denied or invalid token
  *       404:
@@ -373,6 +285,6 @@ router.patch('/:id/restore', authenticateToken, categoryController.restoreCatego
  *       500:
  *         description: Server error
  */
-router.delete('/:id/purge', authenticateToken, categoryController.purgeCategory);
+router.delete('/:id', authenticateToken, categoryController.deleteCategory);
 
 module.exports = router;
