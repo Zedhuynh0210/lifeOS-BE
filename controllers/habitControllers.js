@@ -578,41 +578,46 @@ const recalculateStreak = async (habitId) => {
 
   if (logs.length > 0) {
     if (habit.frequency === 'DAILY') {
-      let computedStreak = 1;
-      let maxStreak = 1;
+      const targetCount = habit.targetCount || 1;
+      const completedLogs = logs.filter((log) => (log.count || 1) >= targetCount);
 
-      for (let i = 1; i < logs.length; i++) {
-        const prevDate = new Date(logs[i - 1].checkinDate);
-        const currDate = new Date(logs[i].checkinDate);
-        const diffTime = currDate.getTime() - prevDate.getTime();
-        const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
+      if (completedLogs.length > 0) {
+        let computedStreak = 1;
+        let maxStreak = 1;
 
-        if (diffDays === 1) {
-          computedStreak++;
-        } else if (diffDays > 1) {
-          computedStreak = 1;
+        for (let i = 1; i < completedLogs.length; i++) {
+          const prevDate = new Date(completedLogs[i - 1].checkinDate);
+          const currDate = new Date(completedLogs[i].checkinDate);
+          const diffTime = currDate.getTime() - prevDate.getTime();
+          const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
+
+          if (diffDays === 1) {
+            computedStreak++;
+          } else if (diffDays > 1) {
+            computedStreak = 1;
+          }
+          if (computedStreak > maxStreak) {
+            maxStreak = computedStreak;
+          }
         }
-        if (computedStreak > maxStreak) {
-          maxStreak = computedStreak;
+
+        // Check if the last completed log is today or yesterday to determine active currentStreak
+        const lastLogDate = new Date(completedLogs[completedLogs.length - 1].checkinDate);
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+
+        const yesterday = new Date(today);
+        yesterday.setDate(today.getDate() - 1);
+
+        const lastLogTime = lastLogDate.getTime();
+        if (lastLogTime === today.getTime() || lastLogTime === yesterday.getTime()) {
+          currentStreak = computedStreak;
+        } else {
+          currentStreak = 0;
         }
+
+        longestStreak = Math.max(longestStreak, maxStreak, currentStreak);
       }
-
-      // Check if the last log is today or yesterday to determine active currentStreak
-      const lastLogDate = new Date(logs[logs.length - 1].checkinDate);
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      
-      const yesterday = new Date(today);
-      yesterday.setDate(today.getDate() - 1);
-
-      const lastLogTime = lastLogDate.getTime();
-      if (lastLogTime === today.getTime() || lastLogTime === yesterday.getTime()) {
-        currentStreak = computedStreak;
-      } else {
-        currentStreak = 0;
-      }
-
-      longestStreak = Math.max(longestStreak, maxStreak, currentStreak);
 
     } else if (habit.frequency === 'WEEKLY') {
       // Group checkins by week (Monday)
@@ -721,33 +726,69 @@ const handleCheckin = async (req, res, habitId, inputDate) => {
       });
     }
 
-    // Check if duplicate checkin exists
+    const targetCount = habit.targetCount || 1;
     const existingLog = await HabitLog.findOne({ habitId, checkinDate });
-    if (existingLog) {
-      return res.status(400).json({
-        success: false,
-        message: 'Habit has already been checked in for this date.'
-      });
-    }
+    let habitLog;
 
-    // Save habit log
-    const habitLog = new HabitLog({
-      userId: req.user._id,
-      habitId: habit._id,
-      checkinDate,
-      completedAt: new Date()
-    });
-    await habitLog.save();
+    if (habit.frequency === 'DAILY') {
+      if (existingLog) {
+        const currentCount = existingLog.count || 1;
+        if (currentCount >= targetCount) {
+          return res.status(400).json({
+            success: false,
+            message: `Habit target (${targetCount}) has already been completed for this date.`
+          });
+        }
+        existingLog.count = currentCount + 1;
+        existingLog.completedAt = new Date();
+        habitLog = await existingLog.save();
+      } else {
+        habitLog = new HabitLog({
+          userId: req.user._id,
+          habitId: habit._id,
+          checkinDate,
+          count: 1,
+          completedAt: new Date()
+        });
+        await habitLog.save();
+      }
+    } else {
+      // WEEKLY: 1 check-in per day, targetCount is total days per week
+      if (existingLog) {
+        return res.status(400).json({
+          success: false,
+          message: 'Habit has already been checked in for this date.'
+        });
+      }
+      habitLog = new HabitLog({
+        userId: req.user._id,
+        habitId: habit._id,
+        checkinDate,
+        count: 1,
+        completedAt: new Date()
+      });
+      await habitLog.save();
+    }
 
     // Recalculate streak
     const updatedHabit = await recalculateStreak(habit._id);
     await clearUserCache('habits', req.user._id);
 
+    const checkinCount = habitLog.count || 1;
+    const isCompleted = habit.frequency === 'DAILY' ? checkinCount >= targetCount : true;
+
     return res.status(201).json({
       success: true,
-      message: 'Habit checked in successfully.',
+      message: isCompleted
+        ? 'Habit checked in and target completed for this date.'
+        : `Habit progress updated (${checkinCount}/${targetCount}).`,
       data: updatedHabit,
-      log: habitLog
+      log: habitLog,
+      progress: {
+        count: checkinCount,
+        targetCount,
+        isCompleted
+      }
     });
 
   } catch (error) {
@@ -862,7 +903,12 @@ exports.getHabitStatistics = async (req, res) => {
         checkinDate: { $gte: startRange, $lte: today }
       });
 
-      const uniqueDates = new Set(logs.map(log => new Date(log.checkinDate).getTime()));
+      const targetCount = habit.targetCount || 1;
+      const uniqueDates = new Set(
+        logs
+          .filter((log) => (log.count || 1) >= targetCount)
+          .map((log) => new Date(log.checkinDate).getTime())
+      );
       completed = uniqueDates.size;
       missed = total - completed;
       rate = Math.round((completed / total) * 100);
@@ -968,7 +1014,7 @@ exports.getHabitsDashboard = async (req, res) => {
         habitId: habit._id,
         checkinDate: todayLocal
       });
-      if (log) {
+      if (log && (log.count || 1) >= (habit.targetCount || 1)) {
         completedToday++;
       }
     }
@@ -1005,15 +1051,32 @@ exports.getHabitsDashboard = async (req, res) => {
     const weeklyCompletions = [];
     const weekdaysVN = ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ Nhật'];
 
+    const habitTargetMap = new Map();
+    activeHabits.forEach((h) => {
+      habitTargetMap.set(h._id.toString(), {
+        frequency: h.frequency,
+        targetCount: h.targetCount || 1
+      });
+    });
+
     for (let i = 0; i < 7; i++) {
       const dayDate = new Date(monday);
       dayDate.setDate(monday.getDate() + i);
       dayDate.setHours(0, 0, 0, 0);
 
-      const logsCount = await HabitLog.countDocuments({
+      const dayLogs = await HabitLog.find({
         userId,
         checkinDate: dayDate
-      });
+      }).select('habitId count');
+
+      const completedCount = dayLogs.filter((log) => {
+        const meta = habitTargetMap.get(log.habitId.toString());
+        if (!meta) return true;
+        if (meta.frequency === 'DAILY') {
+          return (log.count || 1) >= meta.targetCount;
+        }
+        return true;
+      }).length;
 
       const year = dayDate.getFullYear();
       const month = String(dayDate.getMonth() + 1).padStart(2, '0');
@@ -1023,7 +1086,7 @@ exports.getHabitsDashboard = async (req, res) => {
       weeklyCompletions.push({
         date: formattedDate,
         dayName: weekdaysVN[i],
-        completedCount: logsCount
+        completedCount
       });
     }
 
@@ -1031,7 +1094,7 @@ exports.getHabitsDashboard = async (req, res) => {
     const recentLogs = await HabitLog.find({ userId })
       .sort({ checkinDate: -1, completedAt: -1 })
       .limit(5)
-      .populate('habitId', 'name icon color');
+      .populate('habitId', 'name icon color targetCount');
 
     // 6. Return response
     const responseData = {
@@ -1048,6 +1111,8 @@ exports.getHabitsDashboard = async (req, res) => {
           habitName: log.habitId ? log.habitId.name : 'Thói quen đã xóa',
           habitIcon: log.habitId ? log.habitId.icon : '',
           habitColor: log.habitId ? log.habitId.color : '',
+          count: log.count || 1,
+          targetCount: log.habitId ? (log.habitId.targetCount || 1) : 1,
           checkinDate: log.checkinDate,
           completedAt: log.completedAt
         }))

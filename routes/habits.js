@@ -635,9 +635,27 @@ router.delete('/:id/purge', authenticateToken, habitController.purgeHabit);
  *                     checkinDate:
  *                       type: string
  *                       format: date-time
+ *                     count:
+ *                       type: integer
+ *                       example: 1
  *                     completedAt:
  *                       type: string
  *                       format: date-time
+ *                 progress:
+ *                   type: object
+ *                   properties:
+ *                     count:
+ *                       type: integer
+ *                       description: Current check-in count for this date
+ *                       example: 1
+ *                     targetCount:
+ *                       type: integer
+ *                       description: Target count per cycle
+ *                       example: 8
+ *                     isCompleted:
+ *                       type: boolean
+ *                       description: True when daily targetCount is reached (or checked in for WEEKLY)
+ *                       example: false
  *       400:
  *         description: Duplicate check-in, future date check-in, or invalid date format
  *       401:

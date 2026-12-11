@@ -15,6 +15,11 @@ const habitLogSchema = new mongoose.Schema({
     type: Date,
     required: true
   },
+  count: {
+    type: Number,
+    default: 1,
+    min: 1
+  },
   completedAt: {
     type: Date,
     default: Date.now

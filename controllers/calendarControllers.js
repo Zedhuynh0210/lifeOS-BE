@@ -90,11 +90,11 @@ exports.getMonthlyCalendar = async (req, res) => {
         userId,
         isActive: true,
         status: { $nin: ['DELETED', 'PURGED'] }
-      }).select('_id frequency createdAt'),
+      }).select('_id frequency targetCount createdAt'),
       HabitLog.find({
         userId,
         checkinDate: { $gte: startOfMonth, $lte: endOfMonth }
-      }).select('habitId checkinDate'),
+      }).select('habitId checkinDate count'),
       NoteFolder.find({
         userId,
         status: { $nin: ['DELETED', 'PURGED'] },
@@ -156,14 +156,27 @@ exports.getMonthlyCalendar = async (req, res) => {
       }
     });
 
-    // Aggregate habit check-ins by checkinDate (unique habitIds per day)
+    // Aggregate completed habit check-ins by checkinDate (unique habitIds per day)
+    const habitMetaMap = new Map();
+    activeHabits.forEach((h) => {
+      habitMetaMap.set(h._id.toString(), {
+        frequency: h.frequency,
+        targetCount: h.targetCount || 1
+      });
+    });
+
     const habitCheckinsByDay = {};
     habitLogs.forEach((log) => {
+      const habitIdStr = log.habitId.toString();
+      const meta = habitMetaMap.get(habitIdStr);
+      if (meta && meta.frequency === 'DAILY' && (log.count || 1) < meta.targetCount) {
+        return; // Daily target not yet reached
+      }
       const dateKey = formatVietnamDateKey(log.checkinDate);
       if (!habitCheckinsByDay[dateKey]) {
         habitCheckinsByDay[dateKey] = new Set();
       }
-      habitCheckinsByDay[dateKey].add(log.habitId.toString());
+      habitCheckinsByDay[dateKey].add(habitIdStr);
     });
 
     Object.entries(habitCheckinsByDay).forEach(([dateKey, habitSet]) => {
@@ -273,7 +286,7 @@ exports.getDayDetails = async (req, res) => {
       HabitLog.find({
         userId,
         checkinDate: { $gte: startOfDay, $lte: endOfDay }
-      }).select('habitId checkinDate completedAt'),
+      }).select('habitId checkinDate count completedAt'),
       NoteFolder.find({
         userId,
         status: { $nin: ['DELETED', 'PURGED'] },
@@ -310,9 +323,16 @@ exports.getDayDetails = async (req, res) => {
 
     const habitsWithStatus = habits.map((habit) => {
       const log = checkedInMap.get(habit._id.toString());
+      const checkinCount = log ? (log.count || 1) : 0;
+      const targetCount = habit.targetCount || 1;
+      const isCheckedIn = habit.frequency === 'DAILY'
+        ? checkinCount >= targetCount
+        : Boolean(log);
+
       return {
         ...habit.toObject(),
-        isCheckedIn: Boolean(log),
+        checkinCount,
+        isCheckedIn,
         checkinLogId: log ? log._id : null,
         checkedInAt: log ? log.completedAt : null
       };

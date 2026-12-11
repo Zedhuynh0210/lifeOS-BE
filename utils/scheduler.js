@@ -191,7 +191,8 @@ const checkAndNotifyUncompletedHabits = async () => {
           checkinDate: todayLocal
         });
 
-        if (!log) {
+        const isCompletedToday = log && (log.count || 1) >= (habit.targetCount || 1);
+        if (!isCompletedToday) {
           uncompletedHabitsForUser.push(habit);
 
           // Check if notification already exists today for this habit
