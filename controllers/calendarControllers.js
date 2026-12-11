@@ -90,7 +90,7 @@ exports.getMonthlyCalendar = async (req, res) => {
         userId,
         isActive: true,
         status: { $nin: ['DELETED', 'PURGED'] }
-      }).select('_id frequency'),
+      }).select('_id frequency createdAt'),
       HabitLog.find({
         userId,
         checkinDate: { $gte: startOfMonth, $lte: endOfMonth }
@@ -120,12 +120,18 @@ exports.getMonthlyCalendar = async (req, res) => {
         }).select('folderId')
       : [];
 
-    const activeDailyHabitsCount = activeHabits.filter((h) => h.frequency === 'DAILY').length;
+    const activeDailyHabits = activeHabits.filter((h) => h.frequency === 'DAILY');
+    const activeDailyHabitsCount = activeDailyHabits.length;
     const days = {};
+
+    const getDailyHabitsCountForDay = (dateKey) => {
+      const dayEnd = new Date(`${dateKey}T23:59:59.999+07:00`);
+      return activeDailyHabits.filter((h) => !h.createdAt || h.createdAt <= dayEnd).length;
+    };
 
     const ensureDay = (dateKey) => {
       if (!days[dateKey]) {
-        days[dateKey] = createEmptyDayEntry(activeDailyHabitsCount);
+        days[dateKey] = createEmptyDayEntry(getDailyHabitsCountForDay(dateKey));
       }
       return days[dateKey];
     };
@@ -261,7 +267,8 @@ exports.getDayDetails = async (req, res) => {
       Habit.find({
         userId,
         isActive: true,
-        status: { $nin: ['DELETED', 'PURGED'] }
+        status: { $nin: ['DELETED', 'PURGED'] },
+        createdAt: { $lte: endOfDay }
       }).sort({ createdAt: -1 }),
       HabitLog.find({
         userId,
