@@ -556,6 +556,34 @@ function parseLocalDate(input) {
   return new Date(input);
 }
 
+// Helper to format a Date as YYYY-MM-DD in Vietnam timezone (+07:00)
+function formatVietnamDateKey(date) {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).format(date);
+}
+
+// Helper to get Monday 00:00:00.000+07:00 to Sunday 23:59:59.999+07:00 for a given date
+function getVietnamWeekRange(inputDate) {
+  const dateKey = typeof inputDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(inputDate)
+    ? inputDate
+    : formatVietnamDateKey(inputDate);
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const utcDate = new Date(Date.UTC(y, m - 1, d));
+  const dayOfWeek = utcDate.getUTCDay(); // 0=Sun, 1=Mon...
+  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+
+  const mondayUtc = new Date(Date.UTC(y, m - 1, d + diffToMonday));
+  const sundayUtc = new Date(Date.UTC(y, m - 1, d + diffToMonday + 6));
+
+  const monStr = mondayUtc.toISOString().slice(0, 10);
+  const sunStr = sundayUtc.toISOString().slice(0, 10);
+
+  return {
+    weekKey: monStr,
+    weekStart: new Date(`${monStr}T00:00:00.000+07:00`),
+    weekEnd: new Date(`${sunStr}T23:59:59.999+07:00`)
+  };
+}
+
 // Helper to get Monday of a given date (at 00:00:00.000)
 function getMonday(d) {
   const date = new Date(d);
@@ -729,6 +757,8 @@ const handleCheckin = async (req, res, habitId, inputDate) => {
     const targetCount = habit.targetCount || 1;
     const existingLog = await HabitLog.findOne({ habitId, checkinDate });
     let habitLog;
+    let progressCount = 1;
+    let isCompleted = false;
 
     if (habit.frequency === 'DAILY') {
       if (existingLog) {
@@ -752,14 +782,30 @@ const handleCheckin = async (req, res, habitId, inputDate) => {
         });
         await habitLog.save();
       }
+      progressCount = habitLog.count || 1;
+      isCompleted = progressCount >= targetCount;
     } else {
-      // WEEKLY: 1 check-in per day, targetCount is total days per week
+      // WEEKLY: max 1 check-in per day, and stop once weekly targetCount is reached for that Mon-Sun week
       if (existingLog) {
         return res.status(400).json({
           success: false,
           message: 'Habit has already been checked in for this date.'
         });
       }
+
+      const { weekStart, weekEnd } = getVietnamWeekRange(checkinDate);
+      const weeklyLogsCount = await HabitLog.countDocuments({
+        habitId: habit._id,
+        checkinDate: { $gte: weekStart, $lte: weekEnd }
+      });
+
+      if (weeklyLogsCount >= targetCount) {
+        return res.status(400).json({
+          success: false,
+          message: `Weekly habit target (${targetCount}x/week) has already been completed for this week.`
+        });
+      }
+
       habitLog = new HabitLog({
         userId: req.user._id,
         habitId: habit._id,
@@ -768,24 +814,26 @@ const handleCheckin = async (req, res, habitId, inputDate) => {
         completedAt: new Date()
       });
       await habitLog.save();
+
+      progressCount = weeklyLogsCount + 1;
+      isCompleted = progressCount >= targetCount;
     }
 
     // Recalculate streak
     const updatedHabit = await recalculateStreak(habit._id);
     await clearUserCache('habits', req.user._id);
 
-    const checkinCount = habitLog.count || 1;
-    const isCompleted = habit.frequency === 'DAILY' ? checkinCount >= targetCount : true;
-
     return res.status(201).json({
       success: true,
       message: isCompleted
-        ? 'Habit checked in and target completed for this date.'
-        : `Habit progress updated (${checkinCount}/${targetCount}).`,
+        ? (habit.frequency === 'WEEKLY'
+          ? 'Habit checked in and weekly target completed.'
+          : 'Habit checked in and target completed for this date.')
+        : `Habit progress updated (${progressCount}/${targetCount}).`,
       data: updatedHabit,
       log: habitLog,
       progress: {
-        count: checkinCount,
+        count: progressCount,
         targetCount,
         isCompleted
       }
@@ -884,14 +932,21 @@ exports.getHabitStatistics = async (req, res) => {
       });
     }
 
+    const now = new Date();
+    const todayVNKey = formatVietnamDateKey(now);
+    const startOfTodayVN = new Date(`${todayVNKey}T00:00:00.000+07:00`);
+    const endOfTodayVN = new Date(`${todayVNKey}T23:59:59.999+07:00`);
+
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
+    const targetCount = habit.targetCount || 1;
     let total = 0;
     let completed = 0;
     let missed = 0;
     let rate = 0;
     let windowType = habit.frequency;
+    let currentPeriodProgress = null;
 
     if (habit.frequency === 'DAILY') {
       total = 30;
@@ -900,21 +955,30 @@ exports.getHabitStatistics = async (req, res) => {
 
       const logs = await HabitLog.find({
         habitId: habit._id,
-        checkinDate: { $gte: startRange, $lte: today }
+        checkinDate: { $gte: startRange, $lte: endOfTodayVN }
       });
 
-      const targetCount = habit.targetCount || 1;
       const uniqueDates = new Set(
         logs
           .filter((log) => (log.count || 1) >= targetCount)
-          .map((log) => new Date(log.checkinDate).getTime())
+          .map((log) => formatVietnamDateKey(log.checkinDate))
       );
       completed = uniqueDates.size;
       missed = total - completed;
       rate = Math.round((completed / total) * 100);
+
+      const todayLog = logs.find((log) => log.checkinDate >= startOfTodayVN && log.checkinDate <= endOfTodayVN);
+      const todayCount = todayLog ? (todayLog.count || 1) : 0;
+      currentPeriodProgress = {
+        period: 'today',
+        date: todayVNKey,
+        count: todayCount,
+        targetCount,
+        isCompleted: todayCount >= targetCount
+      };
     } else if (habit.frequency === 'WEEKLY') {
       total = 4;
-      
+
       const mondays = [];
       const currentMonday = getMonday(today);
       for (let i = 0; i < 4; i++) {
@@ -945,7 +1009,7 @@ exports.getHabitStatistics = async (req, res) => {
 
       let completedWeeks = 0;
       mondays.forEach(m => {
-        if (weekCounts[m] >= habit.targetCount) {
+        if (weekCounts[m] >= targetCount) {
           completedWeeks++;
         }
       });
@@ -953,7 +1017,21 @@ exports.getHabitStatistics = async (req, res) => {
       completed = completedWeeks;
       missed = total - completed;
       rate = Math.round((completed / total) * 100);
+
+      const { weekKey, weekStart, weekEnd } = getVietnamWeekRange(todayVNKey);
+      const thisWeekCount = logs.filter(
+        (log) => log.checkinDate >= weekStart && log.checkinDate <= weekEnd
+      ).length;
+      currentPeriodProgress = {
+        period: 'this_week',
+        weekStart: weekKey,
+        count: thisWeekCount,
+        targetCount,
+        isCompleted: thisWeekCount >= targetCount
+      };
     }
+
+    const periodUnit = habit.frequency === 'WEEKLY' ? 'weeks' : 'days';
 
     const responseData = {
       success: true,
@@ -961,11 +1039,15 @@ exports.getHabitStatistics = async (req, res) => {
         habitId: habit._id,
         name: habit.name,
         frequency: habit.frequency,
+        targetCount,
+        streakUnit: periodUnit,
         currentStreak: habit.currentStreak || 0,
         longestStreak: habit.longestStreak || 0,
         completionRate: rate,
+        currentPeriodProgress,
         statistics: {
           windowType,
+          periodUnit,
           total,
           completed,
           missed,
@@ -1001,39 +1083,115 @@ exports.getHabitsDashboard = async (req, res) => {
     const activeHabits = await Habit.find({ userId, isActive: true, status: { $nin: ['DELETED', 'PURGED'] } });
     const totalHabits = await Habit.countDocuments({ userId, status: { $nin: ['DELETED', 'PURGED'] } });
 
-    // 2. Calculate today's daily habits progress
+    // 2. Calculate today's overall habits progress (both DAILY completed today and WEEKLY completed this week)
     const now = new Date();
-    const todayLocal = new Date(now);
-    todayLocal.setHours(0, 0, 0, 0);
+    const todayVNKey = formatVietnamDateKey(now);
+    const startOfTodayVN = new Date(`${todayVNKey}T00:00:00.000+07:00`);
+    const endOfTodayVN = new Date(`${todayVNKey}T23:59:59.999+07:00`);
+    const { weekStart: currentWeekStart, weekEnd: currentWeekEnd } = getVietnamWeekRange(todayVNKey);
 
-    const dailyHabits = activeHabits.filter(h => h.frequency === 'DAILY');
-    let completedToday = 0;
-    
-    for (const habit of dailyHabits) {
-      const log = await HabitLog.findOne({
-        habitId: habit._id,
-        checkinDate: todayLocal
-      });
-      if (log && (log.count || 1) >= (habit.targetCount || 1)) {
-        completedToday++;
+    const currentWeekLogs = await HabitLog.find({
+      userId,
+      checkinDate: { $gte: currentWeekStart, $lte: currentWeekEnd }
+    }).select('habitId checkinDate count');
+
+    const todayLogsMap = new Map();
+    const weekCountMap = new Map();
+
+    currentWeekLogs.forEach((log) => {
+      const hId = log.habitId.toString();
+      weekCountMap.set(hId, (weekCountMap.get(hId) || 0) + 1);
+
+      if (log.checkinDate >= startOfTodayVN && log.checkinDate <= endOfTodayVN) {
+        todayLogsMap.set(hId, log);
       }
-    }
+    });
 
+    let dailyTotal = 0;
+    let dailyCompleted = 0;
+    let weeklyTotal = 0;
+    let weeklyCompleted = 0;
+
+    let dailyBestCurrentStreak = 0;
+    let dailyBestLongestStreak = 0;
+    let dailyBestStreakHabit = null;
+
+    let weeklyBestCurrentStreak = 0;
+    let weeklyBestLongestStreak = 0;
+    let weeklyBestStreakHabit = null;
+
+    activeHabits.forEach((habit) => {
+      const hId = habit._id.toString();
+      const target = habit.targetCount || 1;
+      if (habit.frequency === 'DAILY') {
+        dailyTotal++;
+        const log = todayLogsMap.get(hId);
+        if (log && (log.count || 1) >= target) {
+          dailyCompleted++;
+        }
+        if ((habit.currentStreak || 0) > dailyBestCurrentStreak) {
+          dailyBestCurrentStreak = habit.currentStreak;
+          dailyBestStreakHabit = habit.name;
+        }
+        if ((habit.longestStreak || 0) > dailyBestLongestStreak) {
+          dailyBestLongestStreak = habit.longestStreak;
+        }
+      } else if (habit.frequency === 'WEEKLY') {
+        weeklyTotal++;
+        const weeklyCount = weekCountMap.get(hId) || 0;
+        if (weeklyCount >= target) {
+          weeklyCompleted++;
+        }
+        if ((habit.currentStreak || 0) > weeklyBestCurrentStreak) {
+          weeklyBestCurrentStreak = habit.currentStreak;
+          weeklyBestStreakHabit = habit.name;
+        }
+        if ((habit.longestStreak || 0) > weeklyBestLongestStreak) {
+          weeklyBestLongestStreak = habit.longestStreak;
+        }
+      }
+    });
+
+    const completedToday = dailyCompleted + weeklyCompleted;
     const todayProgress = {
-      total: dailyHabits.length,
+      total: activeHabits.length,
       completed: completedToday,
-      percentage: dailyHabits.length > 0 ? Math.round((completedToday / dailyHabits.length) * 100) : 0
+      percentage: activeHabits.length > 0 ? Math.round((completedToday / activeHabits.length) * 100) : 0
     };
 
-    // 3. Find streaks statistics
+    const dailySummary = {
+      total: dailyTotal,
+      completed: dailyCompleted,
+      remaining: Math.max(0, dailyTotal - dailyCompleted),
+      percentage: dailyTotal > 0 ? Math.round((dailyCompleted / dailyTotal) * 100) : 0,
+      bestCurrentStreak: dailyBestCurrentStreak,
+      bestLongestStreak: dailyBestLongestStreak,
+      habitWithBestStreak: dailyBestStreakHabit || 'Không có',
+      streakUnit: 'days'
+    };
+
+    const weeklySummary = {
+      total: weeklyTotal,
+      completed: weeklyCompleted,
+      remaining: Math.max(0, weeklyTotal - weeklyCompleted),
+      percentage: weeklyTotal > 0 ? Math.round((weeklyCompleted / weeklyTotal) * 100) : 0,
+      bestCurrentStreak: weeklyBestCurrentStreak,
+      bestLongestStreak: weeklyBestLongestStreak,
+      habitWithBestStreak: weeklyBestStreakHabit || 'Không có',
+      streakUnit: 'weeks'
+    };
+
+    // 3. Find overall streaks statistics
     let bestCurrentStreak = 0;
     let bestLongestStreak = 0;
     let habitWithBestStreak = null;
+    let bestStreakFrequency = null;
 
     activeHabits.forEach(h => {
       if ((h.currentStreak || 0) > bestCurrentStreak) {
         bestCurrentStreak = h.currentStreak;
         habitWithBestStreak = h.name;
+        bestStreakFrequency = h.frequency;
       }
       if ((h.longestStreak || 0) > bestLongestStreak) {
         bestLongestStreak = h.longestStreak;
@@ -1043,7 +1201,21 @@ exports.getHabitsDashboard = async (req, res) => {
     const streaks = {
       bestCurrentStreak,
       bestLongestStreak,
-      habitWithBestStreak: habitWithBestStreak || 'Không có'
+      habitWithBestStreak: habitWithBestStreak || 'Không có',
+      frequency: bestStreakFrequency,
+      streakUnit: bestStreakFrequency === 'WEEKLY' ? 'weeks' : 'days',
+      daily: {
+        bestCurrentStreak: dailyBestCurrentStreak,
+        bestLongestStreak: dailyBestLongestStreak,
+        habitWithBestStreak: dailyBestStreakHabit || 'Không có',
+        streakUnit: 'days'
+      },
+      weekly: {
+        bestCurrentStreak: weeklyBestCurrentStreak,
+        bestLongestStreak: weeklyBestLongestStreak,
+        habitWithBestStreak: weeklyBestStreakHabit || 'Không có',
+        streakUnit: 'weeks'
+      }
     };
 
     // 4. Calculate weekly completions (Monday to Sunday)
@@ -1069,14 +1241,20 @@ exports.getHabitsDashboard = async (req, res) => {
         checkinDate: dayDate
       }).select('habitId count');
 
-      const completedCount = dayLogs.filter((log) => {
+      let dailyCompletedCount = 0;
+      let weeklyCompletedCount = 0;
+
+      dayLogs.forEach((log) => {
         const meta = habitTargetMap.get(log.habitId.toString());
-        if (!meta) return true;
+        if (!meta) return;
         if (meta.frequency === 'DAILY') {
-          return (log.count || 1) >= meta.targetCount;
+          if ((log.count || 1) >= meta.targetCount) {
+            dailyCompletedCount++;
+          }
+        } else if (meta.frequency === 'WEEKLY') {
+          weeklyCompletedCount++;
         }
-        return true;
-      }).length;
+      });
 
       const year = dayDate.getFullYear();
       const month = String(dayDate.getMonth() + 1).padStart(2, '0');
@@ -1086,7 +1264,9 @@ exports.getHabitsDashboard = async (req, res) => {
       weeklyCompletions.push({
         date: formattedDate,
         dayName: weekdaysVN[i],
-        completedCount
+        completedCount: dailyCompletedCount + weeklyCompletedCount,
+        dailyCompletedCount,
+        weeklyCompletedCount
       });
     }
 
@@ -1094,7 +1274,7 @@ exports.getHabitsDashboard = async (req, res) => {
     const recentLogs = await HabitLog.find({ userId })
       .sort({ checkinDate: -1, completedAt: -1 })
       .limit(5)
-      .populate('habitId', 'name icon color targetCount');
+      .populate('habitId', 'name icon color frequency targetCount');
 
     // 6. Return response
     const responseData = {
@@ -1103,6 +1283,8 @@ exports.getHabitsDashboard = async (req, res) => {
         totalHabitsCount: totalHabits,
         activeHabitsCount: activeHabits.length,
         dailyProgress: todayProgress,
+        daily: dailySummary,
+        weekly: weeklySummary,
         streaks,
         weeklyCompletions,
         recentLogs: recentLogs.map(log => ({
@@ -1111,6 +1293,7 @@ exports.getHabitsDashboard = async (req, res) => {
           habitName: log.habitId ? log.habitId.name : 'Thói quen đã xóa',
           habitIcon: log.habitId ? log.habitId.icon : '',
           habitColor: log.habitId ? log.habitId.color : '',
+          frequency: log.habitId ? log.habitId.frequency : null,
           count: log.count || 1,
           targetCount: log.habitId ? (log.habitId.targetCount || 1) : 1,
           checkinDate: log.checkinDate,

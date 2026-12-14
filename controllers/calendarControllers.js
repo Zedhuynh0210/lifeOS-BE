@@ -13,7 +13,29 @@ const formatVietnamDateKey = (date) => {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).format(date);
 };
 
-const createEmptyDayEntry = (activeDailyHabitsCount) => ({
+const getVietnamWeekRange = (inputDate) => {
+  const dateKey = typeof inputDate === 'string' && DATE_ONLY_REGEX.test(inputDate)
+    ? inputDate
+    : formatVietnamDateKey(inputDate);
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const utcDate = new Date(Date.UTC(y, m - 1, d));
+  const dayOfWeek = utcDate.getUTCDay(); // 0=Sun, 1=Mon...
+  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+
+  const mondayUtc = new Date(Date.UTC(y, m - 1, d + diffToMonday));
+  const sundayUtc = new Date(Date.UTC(y, m - 1, d + diffToMonday + 6));
+
+  const monStr = mondayUtc.toISOString().slice(0, 10);
+  const sunStr = sundayUtc.toISOString().slice(0, 10);
+
+  return {
+    weekKey: monStr,
+    weekStart: new Date(`${monStr}T00:00:00.000+07:00`),
+    weekEnd: new Date(`${sunStr}T23:59:59.999+07:00`)
+  };
+};
+
+const createEmptyDayEntry = (activeHabitsCountForDay) => ({
   tasks: {
     total: 0,
     todo: 0,
@@ -24,7 +46,8 @@ const createEmptyDayEntry = (activeDailyHabitsCount) => ({
   },
   habits: {
     completed: 0,
-    totalDaily: activeDailyHabitsCount
+    total: activeHabitsCountForDay,
+    totalDaily: activeHabitsCountForDay
   },
   noteFolders: {
     total: 0
@@ -72,8 +95,12 @@ exports.getMonthlyCalendar = async (req, res) => {
     }
 
     const lastDayOfMonth = new Date(year, month, 0).getDate();
-    const startOfMonth = new Date(`${year}-${monthPadded}-01T00:00:00.000+07:00`);
-    const endOfMonth = new Date(`${year}-${monthPadded}-${String(lastDayOfMonth).padStart(2, '0')}T23:59:59.999+07:00`);
+    const firstDateKey = `${year}-${monthPadded}-01`;
+    const lastDateKey = `${year}-${monthPadded}-${String(lastDayOfMonth).padStart(2, '0')}`;
+    const startOfMonth = new Date(`${firstDateKey}T00:00:00.000+07:00`);
+    const endOfMonth = new Date(`${lastDateKey}T23:59:59.999+07:00`);
+    const { weekStart: habitQueryStart } = getVietnamWeekRange(firstDateKey);
+    const { weekEnd: habitQueryEnd } = getVietnamWeekRange(lastDateKey);
 
     const [tasks, noDeadlineTasksCount, activeHabits, habitLogs, monthNoteFolders, totalNoteFolders, expenses] = await Promise.all([
       Task.find({
@@ -93,7 +120,7 @@ exports.getMonthlyCalendar = async (req, res) => {
       }).select('_id frequency targetCount createdAt'),
       HabitLog.find({
         userId,
-        checkinDate: { $gte: startOfMonth, $lte: endOfMonth }
+        checkinDate: { $gte: habitQueryStart, $lte: habitQueryEnd }
       }).select('habitId checkinDate count'),
       NoteFolder.find({
         userId,
@@ -120,18 +147,18 @@ exports.getMonthlyCalendar = async (req, res) => {
         }).select('folderId')
       : [];
 
-    const activeDailyHabits = activeHabits.filter((h) => h.frequency === 'DAILY');
-    const activeDailyHabitsCount = activeDailyHabits.length;
+    const activeDailyHabitsCount = activeHabits.filter((h) => h.frequency === 'DAILY').length;
+    const weeklyHabits = activeHabits.filter((h) => h.frequency === 'WEEKLY');
     const days = {};
 
-    const getDailyHabitsCountForDay = (dateKey) => {
+    const getActiveHabitsCountForDay = (dateKey) => {
       const dayEnd = new Date(`${dateKey}T23:59:59.999+07:00`);
-      return activeDailyHabits.filter((h) => !h.createdAt || h.createdAt <= dayEnd).length;
+      return activeHabits.filter((h) => !h.createdAt || h.createdAt <= dayEnd).length;
     };
 
     const ensureDay = (dateKey) => {
       if (!days[dateKey]) {
-        days[dateKey] = createEmptyDayEntry(getDailyHabitsCountForDay(dateKey));
+        days[dateKey] = createEmptyDayEntry(getActiveHabitsCountForDay(dateKey));
       }
       return days[dateKey];
     };
@@ -156,23 +183,42 @@ exports.getMonthlyCalendar = async (req, res) => {
       }
     });
 
-    // Aggregate completed habit check-ins by checkinDate (unique habitIds per day)
+    // Aggregate completed habit check-ins (Type B: both DAILY + WEEKLY counted consistently against total active habits)
     const habitMetaMap = new Map();
     activeHabits.forEach((h) => {
       habitMetaMap.set(h._id.toString(), {
         frequency: h.frequency,
-        targetCount: h.targetCount || 1
+        targetCount: h.targetCount || 1,
+        createdAt: h.createdAt
       });
     });
 
+    // Track weekly check-in counts per (habitId, weekKey) across the extended month window
+    const weeklyCheckinsByHabitAndWeek = new Map();
     const habitCheckinsByDay = {};
+
     habitLogs.forEach((log) => {
       const habitIdStr = log.habitId.toString();
       const meta = habitMetaMap.get(habitIdStr);
-      if (meta && meta.frequency === 'DAILY' && (log.count || 1) < meta.targetCount) {
+      if (!meta) return;
+
+      const dateKey = formatVietnamDateKey(log.checkinDate);
+
+      if (meta.frequency === 'WEEKLY') {
+        const { weekKey } = getVietnamWeekRange(dateKey);
+        const mapKey = `${habitIdStr}:${weekKey}`;
+        weeklyCheckinsByHabitAndWeek.set(mapKey, (weeklyCheckinsByHabitAndWeek.get(mapKey) || 0) + 1);
+      }
+
+      // Only record day entries that fall inside the requested month
+      if (log.checkinDate < startOfMonth || log.checkinDate > endOfMonth) {
+        return;
+      }
+
+      if (meta.frequency === 'DAILY' && (log.count || 1) < meta.targetCount) {
         return; // Daily target not yet reached
       }
-      const dateKey = formatVietnamDateKey(log.checkinDate);
+
       if (!habitCheckinsByDay[dateKey]) {
         habitCheckinsByDay[dateKey] = new Set();
       }
@@ -181,7 +227,20 @@ exports.getMonthlyCalendar = async (req, res) => {
 
     Object.entries(habitCheckinsByDay).forEach(([dateKey, habitSet]) => {
       const entry = ensureDay(dateKey);
-      entry.habits.completed = habitSet.size;
+      const dayEnd = new Date(`${dateKey}T23:59:59.999+07:00`);
+      const { weekKey } = getVietnamWeekRange(dateKey);
+
+      // Include WEEKLY habits whose weekly target is already completed in that week
+      weeklyHabits.forEach((wh) => {
+        if (wh.createdAt && wh.createdAt > dayEnd) return;
+        const wId = wh._id.toString();
+        const wCount = weeklyCheckinsByHabitAndWeek.get(`${wId}:${weekKey}`) || 0;
+        if (wCount >= (wh.targetCount || 1)) {
+          habitSet.add(wId);
+        }
+      });
+
+      entry.habits.completed = Math.min(habitSet.size, entry.habits.total);
     });
 
     // Aggregate noteFolders by createdAt and notes via their parent noteFolder
@@ -271,7 +330,9 @@ exports.getDayDetails = async (req, res) => {
       return res.status(200).json(cached);
     }
 
-    const [tasks, habits, habitLogs, noteFolders, expenses, categories] = await Promise.all([
+    const { weekStart, weekEnd } = getVietnamWeekRange(dateKey);
+
+    const [tasks, habits, weekHabitLogs, noteFolders, expenses, categories] = await Promise.all([
       Task.find({
         userId,
         status: { $nin: ['DELETED', 'PURGED'] },
@@ -285,8 +346,8 @@ exports.getDayDetails = async (req, res) => {
       }).sort({ createdAt: -1 }),
       HabitLog.find({
         userId,
-        checkinDate: { $gte: startOfDay, $lte: endOfDay }
-      }).select('habitId checkinDate count completedAt'),
+        checkinDate: { $gte: weekStart, $lte: weekEnd }
+      }).select('habitId checkinDate count completedAt').sort({ completedAt: -1 }),
       NoteFolder.find({
         userId,
         status: { $nin: ['DELETED', 'PURGED'] },
@@ -316,25 +377,54 @@ exports.getDayDetails = async (req, res) => {
           .populate('folderId', 'name color')
       : [];
 
-    const checkedInMap = new Map();
-    habitLogs.forEach((log) => {
-      checkedInMap.set(log.habitId.toString(), log);
+    const checkedInDayMap = new Map();
+    const weeklyLogsByHabit = new Map();
+
+    weekHabitLogs.forEach((log) => {
+      const hId = log.habitId.toString();
+      if (!weeklyLogsByHabit.has(hId)) {
+        weeklyLogsByHabit.set(hId, []);
+      }
+      weeklyLogsByHabit.get(hId).push(log);
+
+      if (log.checkinDate >= startOfDay && log.checkinDate <= endOfDay) {
+        checkedInDayMap.set(hId, log);
+      }
     });
 
     const habitsWithStatus = habits.map((habit) => {
-      const log = checkedInMap.get(habit._id.toString());
-      const checkinCount = log ? (log.count || 1) : 0;
+      const hId = habit._id.toString();
+      const dayLog = checkedInDayMap.get(hId);
       const targetCount = habit.targetCount || 1;
-      const isCheckedIn = habit.frequency === 'DAILY'
-        ? checkinCount >= targetCount
-        : Boolean(log);
+
+      if (habit.frequency === 'WEEKLY') {
+        const wLogs = weeklyLogsByHabit.get(hId) || [];
+        const weeklyCount = wLogs.length;
+        const isWeeklyCompleted = weeklyCount >= targetCount;
+        const isCheckedInToday = Boolean(dayLog);
+        const latestLog = dayLog || wLogs[0] || null;
+
+        return {
+          ...habit.toObject(),
+          checkinCount: weeklyCount,
+          isCheckedInToday,
+          isWeeklyCompleted,
+          isCheckedIn: isWeeklyCompleted || isCheckedInToday,
+          checkinLogId: latestLog ? latestLog._id : null,
+          checkedInAt: latestLog ? latestLog.completedAt : null
+        };
+      }
+
+      const checkinCount = dayLog ? (dayLog.count || 1) : 0;
+      const isCheckedIn = checkinCount >= targetCount;
 
       return {
         ...habit.toObject(),
         checkinCount,
+        isCheckedInToday: isCheckedIn,
         isCheckedIn,
-        checkinLogId: log ? log._id : null,
-        checkedInAt: log ? log.completedAt : null
+        checkinLogId: dayLog ? dayLog._id : null,
+        checkedInAt: dayLog ? dayLog.completedAt : null
       };
     });
 
