@@ -468,6 +468,28 @@ exports.purgeExpense = async (req, res) => {
   }
 };
 
+const computeChangeStats = (current, previous) => {
+  const difference = current - previous;
+  let percentageChange = 0;
+  if (previous > 0) {
+    percentageChange = parseFloat(((difference / previous) * 100).toFixed(2));
+  } else if (previous === 0 && current > 0) {
+    percentageChange = 100;
+  } else if (previous === 0 && current < 0) {
+    percentageChange = -100;
+  } else if (previous < 0) {
+    percentageChange = parseFloat(((difference / Math.abs(previous)) * 100).toFixed(2));
+  }
+  const trend = difference > 0 ? 'UP' : difference < 0 ? 'DOWN' : 'SAME';
+  return {
+    current,
+    previous,
+    difference,
+    percentageChange,
+    trend
+  };
+};
+
 // GET /expenses/dashboard?month=12&year=2026 (Financial dashboard metrics)
 exports.getExpenseDashboard = async (req, res) => {
   try {
@@ -505,12 +527,20 @@ exports.getExpenseDashboard = async (req, res) => {
     const startOfMonth = new Date(`${year}-${monthPadded}-01T00:00:00.000+07:00`);
     const endOfMonth = new Date(`${year}-${monthPadded}-${String(lastDayOfMonth).padStart(2, '0')}T23:59:59.999+07:00`);
 
+    // Boundaries of previous month in Vietnam timezone (+07:00)
+    const prevMonth = month === 1 ? 12 : month - 1;
+    const prevYear = month === 1 ? year - 1 : year;
+    const prevMonthPadded = String(prevMonth).padStart(2, '0');
+    const lastDayOfPrevMonth = new Date(prevYear, prevMonth, 0).getDate();
+    const startOfPrevMonth = new Date(`${prevYear}-${prevMonthPadded}-01T00:00:00.000+07:00`);
+    const endOfPrevMonth = new Date(`${prevYear}-${prevMonthPadded}-${String(lastDayOfPrevMonth).padStart(2, '0')}T23:59:59.999+07:00`);
+
     // 7-day range in Vietnam timezone
     const todayVNKey = todayVNParts.join('-');
     const todayVNStart = new Date(`${todayVNKey}T00:00:00.000+07:00`);
     const sevenDaysAgo = new Date(todayVNStart.getTime() - 6 * 24 * 60 * 60 * 1000);
 
-    const [monthlyAgg, allTimeAgg, recentTransactions, dailyAgg] = await Promise.all([
+    const [monthlyAgg, prevMonthlyAgg, allTimeAgg, recentTransactions, dailyAgg] = await Promise.all([
       // 1. Selected month Income & Expense sums
       Expense.aggregate([
         {
@@ -527,7 +557,23 @@ exports.getExpenseDashboard = async (req, res) => {
           }
         }
       ]),
-      // 2. All-time cumulative Income & Expense sums
+      // 2. Previous month Income & Expense sums (for month-over-month comparison)
+      Expense.aggregate([
+        {
+          $match: {
+            userId,
+            status: { $nin: ['DELETED', 'PURGED'] },
+            transactionDate: { $gte: startOfPrevMonth, $lte: endOfPrevMonth }
+          }
+        },
+        {
+          $group: {
+            _id: '$type',
+            total: { $sum: '$amount' }
+          }
+        }
+      ]),
+      // 3. All-time cumulative Income & Expense sums
       Expense.aggregate([
         {
           $match: {
@@ -542,12 +588,12 @@ exports.getExpenseDashboard = async (req, res) => {
           }
         }
       ]),
-      // 3. Recent Transactions
+      // 4. Recent Transactions
       Expense.find({ userId, status: { $nin: ['DELETED', 'PURGED'] } })
         .sort({ transactionDate: -1, createdAt: -1 })
         .limit(5)
         .populate('categoryId', 'name icon color type'),
-      // 4. Daily sum history for last 7 days
+      // 5. Daily sum history for last 7 days
       Expense.aggregate([
         {
           $match: {
@@ -575,6 +621,14 @@ exports.getExpenseDashboard = async (req, res) => {
       else if (item._id === 'EXPENSE') totalExpense = item.total;
     });
     const balance = totalIncome - totalExpense;
+
+    let prevTotalIncome = 0;
+    let prevTotalExpense = 0;
+    prevMonthlyAgg.forEach((item) => {
+      if (item._id === 'INCOME') prevTotalIncome = item.total;
+      else if (item._id === 'EXPENSE') prevTotalExpense = item.total;
+    });
+    const prevBalance = prevTotalIncome - prevTotalExpense;
 
     let allTimeIncome = 0;
     let allTimeExpense = 0;
@@ -620,6 +674,13 @@ exports.getExpenseDashboard = async (req, res) => {
           allTimeExpense,
           allTimeBalance
         },
+        comparison: {
+          previousMonth: prevMonth,
+          previousYear: prevYear,
+          income: computeChangeStats(totalIncome, prevTotalIncome),
+          expense: computeChangeStats(totalExpense, prevTotalExpense),
+          balance: computeChangeStats(balance, prevBalance)
+        },
         recentTransactions,
         dailyHistory
       }
@@ -638,24 +699,11 @@ exports.getExpenseDashboard = async (req, res) => {
   }
 };
 
-// GET /expenses/category-statistics (Category breakdown sums and percentages)
+// GET /expenses/category-statistics (Category breakdown sums, percentages, and month-over-month comparison)
 exports.getCategoryStatistics = async (req, res) => {
   try {
     const userId = req.user._id;
-    const cacheKey = `expenses:${userId}:cat-stats:${req.query.type || 'all'}:${req.query.startDate || ''}:${req.query.endDate || ''}`;
-    const cached = await getCache(cacheKey);
-    if (cached) {
-      return res.status(200).json(cached);
-    }
-
-    const { type, startDate, endDate } = req.query;
-
-    const now = new Date();
-    const defaultStart = new Date(now.getFullYear(), now.getMonth(), 1);
-    const defaultEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
-
-    const start = startDate ? new Date(startDate) : defaultStart;
-    const end = endDate ? new Date(endDate) : defaultEnd;
+    const { type, startDate, endDate, month: rawMonth, year: rawYear } = req.query;
 
     const typeFilter = type ? type.toUpperCase() : 'EXPENSE';
     if (!['INCOME', 'EXPENSE'].includes(typeFilter)) {
@@ -665,52 +713,162 @@ exports.getCategoryStatistics = async (req, res) => {
       });
     }
 
-    // Aggregate sums by categoryId
-    const stats = await Expense.aggregate([
-      {
-        $match: {
-          userId: userId,
-          type: typeFilter,
-          status: { $nin: ['DELETED', 'PURGED'] },
-          transactionDate: { $gte: start, $lte: end }
-        }
-      },
-      {
-        $group: {
-          _id: '$categoryId',
-          totalAmount: { $sum: '$amount' }
-        }
+    const now = new Date();
+    const todayVNParts = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).format(now).split('-');
+    const defaultYear = parseInt(todayVNParts[0], 10);
+    const defaultMonth = parseInt(todayVNParts[1], 10);
+
+    let start;
+    let end;
+    let prevStart;
+    let prevEnd;
+    let currentMonth = null;
+    let currentYear = null;
+    let previousMonth = null;
+    let previousYear = null;
+
+    if (startDate || endDate) {
+      start = startDate ? parseVietnamDayStart(startDate) : new Date(`${defaultYear}-${String(defaultMonth).padStart(2, '0')}-01T00:00:00.000+07:00`);
+      const defaultLastDay = new Date(defaultYear, defaultMonth, 0).getDate();
+      end = endDate ? parseVietnamDayEnd(endDate) : new Date(`${defaultYear}-${String(defaultMonth).padStart(2, '0')}-${String(defaultLastDay).padStart(2, '0')}T23:59:59.999+07:00`);
+
+      if (isNaN(start.getTime()) || isNaN(end.getTime())) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid startDate or endDate format.'
+        });
       }
+
+      // Compute previous period of equal duration right before `start`
+      const durationMs = Math.max(end.getTime() - start.getTime(), 24 * 60 * 60 * 1000 - 1);
+      prevEnd = new Date(start.getTime() - 1);
+      prevStart = new Date(prevEnd.getTime() - durationMs);
+    } else {
+      currentMonth = rawMonth !== undefined ? parseInt(rawMonth, 10) : defaultMonth;
+      currentYear = rawYear !== undefined ? parseInt(rawYear, 10) : defaultYear;
+
+      if (isNaN(currentMonth) || currentMonth < 1 || currentMonth > 12) {
+        return res.status(400).json({
+          success: false,
+          message: 'Month must be an integer between 1 and 12.'
+        });
+      }
+      if (isNaN(currentYear) || currentYear < 1970 || currentYear > 2100) {
+        return res.status(400).json({
+          success: false,
+          message: 'Year must be a valid 4-digit year.'
+        });
+      }
+
+      const monthPadded = String(currentMonth).padStart(2, '0');
+      const lastDay = new Date(currentYear, currentMonth, 0).getDate();
+      start = new Date(`${currentYear}-${monthPadded}-01T00:00:00.000+07:00`);
+      end = new Date(`${currentYear}-${monthPadded}-${String(lastDay).padStart(2, '0')}T23:59:59.999+07:00`);
+
+      previousMonth = currentMonth === 1 ? 12 : currentMonth - 1;
+      previousYear = currentMonth === 1 ? currentYear - 1 : currentYear;
+      const prevMonthPadded = String(previousMonth).padStart(2, '0');
+      const prevLastDay = new Date(previousYear, previousMonth, 0).getDate();
+      prevStart = new Date(`${previousYear}-${prevMonthPadded}-01T00:00:00.000+07:00`);
+      prevEnd = new Date(`${previousYear}-${prevMonthPadded}-${String(prevLastDay).padStart(2, '0')}T23:59:59.999+07:00`);
+    }
+
+    const cacheKey = `expenses:${userId}:cat-stats:${typeFilter}:${currentYear || ''}-${currentMonth || ''}:${startDate || ''}:${endDate || ''}`;
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      return res.status(200).json(cached);
+    }
+
+    // Aggregate current and previous periods in parallel
+    const [currentStats, previousStats] = await Promise.all([
+      Expense.aggregate([
+        {
+          $match: {
+            userId,
+            type: typeFilter,
+            status: { $nin: ['DELETED', 'PURGED'] },
+            transactionDate: { $gte: start, $lte: end }
+          }
+        },
+        {
+          $group: {
+            _id: '$categoryId',
+            totalAmount: { $sum: '$amount' }
+          }
+        }
+      ]),
+      Expense.aggregate([
+        {
+          $match: {
+            userId,
+            type: typeFilter,
+            status: { $nin: ['DELETED', 'PURGED'] },
+            transactionDate: { $gte: prevStart, $lte: prevEnd }
+          }
+        },
+        {
+          $group: {
+            _id: '$categoryId',
+            totalAmount: { $sum: '$amount' }
+          }
+        }
+      ])
     ]);
 
     // Populate category documents inside aggregation output
-    const populatedStats = await Category.populate(stats, {
+    const populatedStats = await Category.populate(currentStats, {
       path: '_id',
       select: 'name color icon type'
     });
 
-    // Calculate total amount sum
+    const prevMap = new Map();
+    let previousTotal = 0;
+    previousStats.forEach((s) => {
+      const key = s._id ? s._id.toString() : 'uncategorized';
+      prevMap.set(key, s.totalAmount);
+      previousTotal += s.totalAmount;
+    });
+
+    // Calculate current total amount sum
     let total = 0;
-    populatedStats.forEach(s => {
+    populatedStats.forEach((s) => {
       total += s.totalAmount;
     });
 
-    // Format output
-    const formattedStats = populatedStats.map(s => {
+    // Format output with per-category comparison against previous period
+    const formattedStats = populatedStats.map((s) => {
       const categoryInfo = s._id || {};
+      const key = categoryInfo._id ? categoryInfo._id.toString() : 'uncategorized';
+      const previousAmount = prevMap.get(key) || 0;
+      const change = computeChangeStats(s.totalAmount, previousAmount);
+
       return {
         categoryId: categoryInfo._id || null,
         categoryName: categoryInfo.name || 'Chưa phân loại',
         color: categoryInfo.color || '#9CA3AF',
         icon: categoryInfo.icon || '',
         totalAmount: s.totalAmount,
-        percentage: total > 0 ? parseFloat(((s.totalAmount / total) * 100).toFixed(2)) : 0
+        percentage: total > 0 ? parseFloat(((s.totalAmount / total) * 100).toFixed(2)) : 0,
+        previousAmount,
+        difference: change.difference,
+        percentageChange: change.percentageChange,
+        trend: change.trend
       };
     }).sort((a, b) => b.totalAmount - a.totalAmount);
+
+    const overallChange = computeChangeStats(total, previousTotal);
 
     const responseData = {
       success: true,
       total,
+      comparison: {
+        ...(currentMonth !== null ? { currentMonth, currentYear, previousMonth, previousYear } : {}),
+        currentTotal: total,
+        previousTotal,
+        difference: overallChange.difference,
+        percentageChange: overallChange.percentageChange,
+        trend: overallChange.trend
+      },
       data: formattedStats
     };
     await setCache(cacheKey, responseData, 120);

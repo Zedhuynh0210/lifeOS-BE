@@ -314,7 +314,7 @@ router.get('/dashboard', authenticateToken, expenseController.getExpenseDashboar
  * @swagger
  * /expenses/category-statistics:
  *   get:
- *     summary: Retrieve category breakdown percentages and sums
+ *     summary: Retrieve category breakdown percentages, sums, and month-over-month comparison
  *     tags: [Expenses]
  *     security:
  *       - bearerAuth: []
@@ -327,17 +327,30 @@ router.get('/dashboard', authenticateToken, expenseController.getExpenseDashboar
  *           default: EXPENSE
  *         description: The transaction type to aggregate
  *       - in: query
+ *         name: month
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           maximum: 12
+ *         description: Optional month (1-12) for monthly statistics & previous-month comparison (ignored if startDate/endDate is provided)
+ *       - in: query
+ *         name: year
+ *         schema:
+ *           type: integer
+ *           example: 2026
+ *         description: Optional 4-digit year (ignored if startDate/endDate is provided)
+ *       - in: query
  *         name: startDate
  *         schema:
  *           type: string
  *           format: date
- *         description: Start date (inclusive). Defaults to start of current month.
+ *         description: Start date (inclusive, YYYY-MM-DD). Overrides month/year when provided.
  *       - in: query
  *         name: endDate
  *         schema:
  *           type: string
  *           format: date
- *         description: End date (inclusive). Defaults to end of current month.
+ *         description: End date (inclusive, YYYY-MM-DD). Overrides month/year when provided.
  *     responses:
  *       200:
  *         description: Category statistics calculated successfully
@@ -352,6 +365,37 @@ router.get('/dashboard', authenticateToken, expenseController.getExpenseDashboar
  *                 total:
  *                   type: number
  *                   example: 8500000
+ *                 comparison:
+ *                   type: object
+ *                   properties:
+ *                     currentMonth:
+ *                       type: integer
+ *                       example: 12
+ *                     currentYear:
+ *                       type: integer
+ *                       example: 2026
+ *                     previousMonth:
+ *                       type: integer
+ *                       example: 11
+ *                     previousYear:
+ *                       type: integer
+ *                       example: 2026
+ *                     currentTotal:
+ *                       type: number
+ *                       example: 8500000
+ *                     previousTotal:
+ *                       type: number
+ *                       example: 7000000
+ *                     difference:
+ *                       type: number
+ *                       example: 1500000
+ *                     percentageChange:
+ *                       type: number
+ *                       example: 21.43
+ *                     trend:
+ *                       type: string
+ *                       enum: [UP, DOWN, SAME]
+ *                       example: UP
  *                 data:
  *                   type: array
  *                   items:
@@ -375,6 +419,19 @@ router.get('/dashboard', authenticateToken, expenseController.getExpenseDashboar
  *                       percentage:
  *                         type: number
  *                         example: 52.94
+ *                       previousAmount:
+ *                         type: number
+ *                         example: 4000000
+ *                       difference:
+ *                         type: number
+ *                         example: 500000
+ *                       percentageChange:
+ *                         type: number
+ *                         example: 12.5
+ *                       trend:
+ *                         type: string
+ *                         enum: [UP, DOWN, SAME]
+ *                         example: UP
  *       400:
  *         description: Invalid input or parameters
  *       401:
