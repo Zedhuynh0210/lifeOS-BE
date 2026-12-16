@@ -224,10 +224,24 @@ router.get('/', authenticateToken, expenseController.getExpenses);
  * @swagger
  * /expenses/dashboard:
  *   get:
- *     summary: Retrieve monthly summary, recent transactions, and 7-day trend
+ *     summary: Retrieve monthly & all-time summary, recent transactions, and 7-day trend
  *     tags: [Expenses]
  *     security:
  *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: month
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           maximum: 12
+ *         description: Optional month (1-12). Defaults to current month (Vietnam timezone).
+ *       - in: query
+ *         name: year
+ *         schema:
+ *           type: integer
+ *           example: 2026
+ *         description: Optional 4-digit year. Defaults to current year (Vietnam timezone).
  *     responses:
  *       200:
  *         description: Dashboard metrics retrieved successfully
@@ -242,6 +256,12 @@ router.get('/', authenticateToken, expenseController.getExpenses);
  *                 data:
  *                   type: object
  *                   properties:
+ *                     month:
+ *                       type: integer
+ *                       example: 12
+ *                     year:
+ *                       type: integer
+ *                       example: 2026
  *                     summary:
  *                       type: object
  *                       properties:
@@ -254,6 +274,15 @@ router.get('/', authenticateToken, expenseController.getExpenses);
  *                         balance:
  *                           type: number
  *                           example: 6500000
+ *                         allTimeIncome:
+ *                           type: number
+ *                           example: 45000000
+ *                         allTimeExpense:
+ *                           type: number
+ *                           example: 28000000
+ *                         allTimeBalance:
+ *                           type: number
+ *                           example: 17000000
  *                     recentTransactions:
  *                       type: array
  *                       items:
@@ -272,6 +301,8 @@ router.get('/', authenticateToken, expenseController.getExpenses);
  *                           expense:
  *                             type: number
  *                             example: 45000
+ *       400:
+ *         description: Invalid month or year parameter
  *       401:
  *         description: Access denied or invalid token
  *       500:

@@ -468,97 +468,127 @@ exports.purgeExpense = async (req, res) => {
   }
 };
 
-// GET /expenses/dashboard (Financial dashboard metrics)
+// GET /expenses/dashboard?month=12&year=2026 (Financial dashboard metrics)
 exports.getExpenseDashboard = async (req, res) => {
   try {
     const userId = req.user._id;
-    const cacheKey = `expenses:${userId}:dashboard`;
+    const now = new Date();
+    const todayVNParts = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).format(now).split('-');
+    const defaultYear = parseInt(todayVNParts[0], 10);
+    const defaultMonth = parseInt(todayVNParts[1], 10);
+
+    const month = req.query.month !== undefined ? parseInt(req.query.month, 10) : defaultMonth;
+    const year = req.query.year !== undefined ? parseInt(req.query.year, 10) : defaultYear;
+
+    if (isNaN(month) || month < 1 || month > 12) {
+      return res.status(400).json({
+        success: false,
+        message: 'Month must be an integer between 1 and 12.'
+      });
+    }
+    if (isNaN(year) || year < 1970 || year > 2100) {
+      return res.status(400).json({
+        success: false,
+        message: 'Year must be a valid 4-digit year.'
+      });
+    }
+
+    const monthPadded = String(month).padStart(2, '0');
+    const cacheKey = `expenses:${userId}:dashboard:${year}-${monthPadded}`;
     const cached = await getCache(cacheKey);
     if (cached) {
       return res.status(200).json(cached);
     }
 
-    // Boundaries of current month in local time
-    const now = new Date();
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+    // Boundaries of selected month in Vietnam timezone (+07:00)
+    const lastDayOfMonth = new Date(year, month, 0).getDate();
+    const startOfMonth = new Date(`${year}-${monthPadded}-01T00:00:00.000+07:00`);
+    const endOfMonth = new Date(`${year}-${monthPadded}-${String(lastDayOfMonth).padStart(2, '0')}T23:59:59.999+07:00`);
 
-    // 1. Calculate Monthly Income Sum
-    const incomeAgg = await Expense.aggregate([
-      {
-        $match: {
-          userId: userId,
-          type: 'INCOME',
-          status: { $nin: ['DELETED', 'PURGED'] },
-          transactionDate: { $gte: startOfMonth, $lte: endOfMonth }
+    // 7-day range in Vietnam timezone
+    const todayVNKey = todayVNParts.join('-');
+    const todayVNStart = new Date(`${todayVNKey}T00:00:00.000+07:00`);
+    const sevenDaysAgo = new Date(todayVNStart.getTime() - 6 * 24 * 60 * 60 * 1000);
+
+    const [monthlyAgg, allTimeAgg, recentTransactions, dailyAgg] = await Promise.all([
+      // 1. Selected month Income & Expense sums
+      Expense.aggregate([
+        {
+          $match: {
+            userId,
+            status: { $nin: ['DELETED', 'PURGED'] },
+            transactionDate: { $gte: startOfMonth, $lte: endOfMonth }
+          }
+        },
+        {
+          $group: {
+            _id: '$type',
+            total: { $sum: '$amount' }
+          }
         }
-      },
-      {
-        $group: {
-          _id: null,
-          total: { $sum: '$amount' }
+      ]),
+      // 2. All-time cumulative Income & Expense sums
+      Expense.aggregate([
+        {
+          $match: {
+            userId,
+            status: { $nin: ['DELETED', 'PURGED'] }
+          }
+        },
+        {
+          $group: {
+            _id: '$type',
+            total: { $sum: '$amount' }
+          }
         }
-      }
+      ]),
+      // 3. Recent Transactions
+      Expense.find({ userId, status: { $nin: ['DELETED', 'PURGED'] } })
+        .sort({ transactionDate: -1, createdAt: -1 })
+        .limit(5)
+        .populate('categoryId', 'name icon color type'),
+      // 4. Daily sum history for last 7 days
+      Expense.aggregate([
+        {
+          $match: {
+            userId,
+            status: { $nin: ['DELETED', 'PURGED'] },
+            transactionDate: { $gte: sevenDaysAgo }
+          }
+        },
+        {
+          $group: {
+            _id: {
+              date: { $dateToString: { format: '%Y-%m-%d', date: '$transactionDate', timezone: 'Asia/Ho_Chi_Minh' } },
+              type: '$type'
+            },
+            total: { $sum: '$amount' }
+          }
+        }
+      ])
     ]);
-    const totalIncome = incomeAgg.length > 0 ? incomeAgg[0].total : 0;
 
-    // 2. Calculate Monthly Expense Sum
-    const expenseAgg = await Expense.aggregate([
-      {
-        $match: {
-          userId: userId,
-          type: 'EXPENSE',
-          status: { $nin: ['DELETED', 'PURGED'] },
-          transactionDate: { $gte: startOfMonth, $lte: endOfMonth }
-        }
-      },
-      {
-        $group: {
-          _id: null,
-          total: { $sum: '$amount' }
-        }
-      }
-    ]);
-    const totalExpense = expenseAgg.length > 0 ? expenseAgg[0].total : 0;
-
+    let totalIncome = 0;
+    let totalExpense = 0;
+    monthlyAgg.forEach((item) => {
+      if (item._id === 'INCOME') totalIncome = item.total;
+      else if (item._id === 'EXPENSE') totalExpense = item.total;
+    });
     const balance = totalIncome - totalExpense;
 
-    // 3. Fetch Recent Transactions
-    const recentTransactions = await Expense.find({ userId, status: { $nin: ['DELETED', 'PURGED'] } })
-      .sort({ transactionDate: -1, createdAt: -1 })
-      .limit(5)
-      .populate('categoryId', 'name icon color type');
+    let allTimeIncome = 0;
+    let allTimeExpense = 0;
+    allTimeAgg.forEach((item) => {
+      if (item._id === 'INCOME') allTimeIncome = item.total;
+      else if (item._id === 'EXPENSE') allTimeExpense = item.total;
+    });
+    const allTimeBalance = allTimeIncome - allTimeExpense;
 
-    // 4. Daily sum history for last 7 days (to draw chart)
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
-    sevenDaysAgo.setHours(0, 0, 0, 0);
-
-    const dailyAgg = await Expense.aggregate([
-      {
-        $match: {
-          userId: userId,
-          status: { $nin: ['DELETED', 'PURGED'] },
-          transactionDate: { $gte: sevenDaysAgo }
-        }
-      },
-      {
-        $group: {
-          _id: {
-            date: { $dateToString: { format: '%Y-%m-%d', date: '$transactionDate', timezone: 'Asia/Ho_Chi_Minh' } },
-            type: '$type'
-          },
-          total: { $sum: '$amount' }
-        }
-      }
-    ]);
-
-    // Format 7 days list
+    // Format 7 days list (Vietnam timezone)
     const dailyHistory = [];
     for (let i = 0; i < 7; i++) {
-      const d = new Date();
-      d.setDate(d.getDate() - 6 + i);
-      const dateStr = d.toLocaleDateString('sv-SE'); // YYYY-MM-DD format
+      const d = new Date(sevenDaysAgo.getTime() + i * 24 * 60 * 60 * 1000);
+      const dateStr = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).format(d);
       dailyHistory.push({
         date: dateStr,
         income: 0,
@@ -566,8 +596,8 @@ exports.getExpenseDashboard = async (req, res) => {
       });
     }
 
-    dailyAgg.forEach(item => {
-      const day = dailyHistory.find(h => h.date === item._id.date);
+    dailyAgg.forEach((item) => {
+      const day = dailyHistory.find((h) => h.date === item._id.date);
       if (day) {
         if (item._id.type === 'INCOME') {
           day.income = item.total;
@@ -580,10 +610,15 @@ exports.getExpenseDashboard = async (req, res) => {
     const responseData = {
       success: true,
       data: {
+        month,
+        year,
         summary: {
           totalIncome,
           totalExpense,
-          balance
+          balance,
+          allTimeIncome,
+          allTimeExpense,
+          allTimeBalance
         },
         recentTransactions,
         dailyHistory
