@@ -222,9 +222,37 @@ router.patch('/conversations/:id/read', authenticateToken, chatController.markCo
 
 /**
  * @swagger
+ * /chat/messages/{messageId}/for-me:
+ *   delete:
+ *     summary: Permanently hide a message for the current user only (Delete for me)
+ *     description: Permanently removes the message from the current user's chat view (including sidebar preview & unread count), while other participants still see it and the record remains preserved in MongoDB.
+ *     tags: [Chat]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: messageId
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Message MongoDB ID
+ *     responses:
+ *       200:
+ *         description: Message permanently removed from your view
+ *       400:
+ *         description: Invalid message ID
+ *       403:
+ *         description: Access denied to this conversation
+ *       404:
+ *         description: Message not found
+ */
+router.delete('/messages/:messageId/for-me', authenticateToken, chatController.deleteMessageForMe);
+
+/**
+ * @swagger
  * /chat/messages/{messageId}:
  *   delete:
- *     summary: Recall (soft delete) a sent message
+ *     summary: Recall (soft delete) a sent message for everyone
  *     tags: [Chat]
  *     security:
  *       - bearerAuth: []

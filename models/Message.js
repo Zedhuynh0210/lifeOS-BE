@@ -54,6 +54,15 @@ const messageSchema = new mongoose.Schema({
     enum: ['ACTIVE', 'DELETED', 'PURGED'],
     default: 'ACTIVE'
   },
+  deletedFor: {
+    type: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User'
+      }
+    ],
+    default: []
+  },
   deletedAt: {
     type: Date,
     default: null

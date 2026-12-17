@@ -5,7 +5,7 @@ const Message = require('../models/Message');
 const Friendship = require('../models/Friendship');
 const User = require('../models/User');
 const { cloudinary, isCloudinaryConfigured } = require('../config/cloudinary');
-const { isUserOnline, emitToConversation, emitToUsers } = require('../utils/socket');
+const { isUserOnline, emitToUser, emitToConversation, emitToUsers } = require('../utils/socket');
 
 const formatMessageForClient = (msg) => {
   const obj = typeof msg.toObject === 'function' ? msg.toObject() : { ...msg };
@@ -82,10 +82,45 @@ exports.getConversations = async (req, res) => {
           conversationId: conv._id,
           status: 'ACTIVE',
           senderId: { $ne: myId },
+          deletedFor: { $ne: myId },
           createdAt: { $gt: lastReadAt }
         });
 
-        return formatConversationForUser(conv, myId, unreadCount);
+        // If user deleted the conversation's lastMessage for themselves, show their latest visible message instead
+        let effectiveLastMessage = conv.lastMessage || null;
+        if (effectiveLastMessage?.messageId) {
+          const isHiddenForMe = await Message.exists({
+            _id: effectiveLastMessage.messageId,
+            deletedFor: myId
+          });
+          if (isHiddenForMe) {
+            const latestVisible = await Message.findOne({
+              conversationId: conv._id,
+              status: { $ne: 'PURGED' },
+              deletedFor: { $ne: myId }
+            })
+              .sort({ _id: -1 })
+              .populate('senderId', '_id name avatar');
+
+            if (latestVisible) {
+              effectiveLastMessage = {
+                messageId: latestVisible._id,
+                senderId: latestVisible.senderId,
+                content: latestVisible.status === 'DELETED'
+                  ? 'Tin nhắn đã được thu hồi'
+                  : (latestVisible.content || (latestVisible.messageType === 'IMAGE' ? '[Hình ảnh]' : '[Tệp đính kèm]')),
+                messageType: latestVisible.messageType,
+                createdAt: latestVisible.createdAt
+              };
+            } else {
+              effectiveLastMessage = null;
+            }
+          }
+        }
+
+        const formattedConv = formatConversationForUser(conv, myId, unreadCount);
+        formattedConv.lastMessage = effectiveLastMessage;
+        return formattedConv;
       })
     );
 
@@ -311,7 +346,8 @@ exports.getMessages = async (req, res) => {
 
     const filter = {
       conversationId: id,
-      status: { $ne: 'PURGED' }
+      status: { $ne: 'PURGED' },
+      deletedFor: { $ne: myId }
     };
 
     if (before) {
@@ -628,6 +664,66 @@ exports.deleteMessage = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while recalling message.',
+      error: error.message
+    });
+  }
+};
+
+// DELETE /chat/messages/:messageId/for-me (Permanently hide a message for the current user only while keeping DB record)
+exports.deleteMessageForMe = async (req, res) => {
+  try {
+    const myId = req.user._id;
+    const { messageId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(messageId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid message ID.'
+      });
+    }
+
+    const message = await Message.findOne({ _id: messageId, status: { $ne: 'PURGED' } });
+    if (!message) {
+      return res.status(404).json({
+        success: false,
+        message: 'Message not found.'
+      });
+    }
+
+    // Verify the current user is a participant of the conversation
+    const conversation = await Conversation.findOne({
+      _id: message.conversationId,
+      status: 'ACTIVE',
+      'participants.userId': myId
+    }).select('_id');
+
+    if (!conversation) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied to this conversation.'
+      });
+    }
+
+    await Message.updateOne(
+      { _id: messageId },
+      { $addToSet: { deletedFor: myId } }
+    );
+
+    // Sync across the current user's own tabs/devices only
+    emitToUser(myId, 'chat:message:deleted_for_me', {
+      conversationId: String(message.conversationId),
+      messageId: String(message._id)
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Message permanently removed from your view.'
+    });
+  } catch (error) {
+    console.error('Delete message for me error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while deleting message for current user.',
       error: error.message
     });
   }
