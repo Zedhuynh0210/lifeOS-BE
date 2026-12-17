@@ -1,10 +1,12 @@
 const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
 const User = require('../models/User');
 const Notification = require('../models/Notification');
 const Task = require('../models/Task');
 const Friendship = require('../models/Friendship');
 const Conversation = require('../models/Conversation');
+const Message = require('../models/Message');
 const { clearUserCache } = require('./cache');
 
 let io = null;
@@ -348,6 +350,117 @@ function initSocket(httpServer, corsOptions = {}) {
         conversationId,
         userId: userIdStr
       });
+    });
+
+    // Send text message directly over WebSocket for ultra-low latency (with clientTempId for Optimistic UI)
+    socket.on('chat:message:send', async (payload = {}, ack) => {
+      const replyAck = (resObj) => {
+        if (typeof ack === 'function') ack(resObj);
+      };
+
+      try {
+        const { conversationId, content, replyTo, clientTempId } = payload || {};
+        const trimmedContent = content !== undefined ? String(content).trim() : '';
+
+        if (!conversationId || !mongoose.Types.ObjectId.isValid(conversationId)) {
+          return replyAck({ success: false, message: 'Valid conversationId is required.' });
+        }
+
+        if (!trimmedContent) {
+          return replyAck({ success: false, message: 'Message content is required.' });
+        }
+
+        const conversation = await Conversation.findOne({
+          _id: conversationId,
+          status: 'ACTIVE',
+          'participants.userId': userIdStr
+        });
+
+        if (!conversation) {
+          return replyAck({ success: false, message: 'Conversation not found or access denied.' });
+        }
+
+        // Prevent messaging if blocked in DIRECT chat
+        if (conversation.type === 'DIRECT') {
+          const otherParticipant = conversation.participants.find(
+            (p) => String(p.userId) !== userIdStr
+          );
+          if (otherParticipant) {
+            const pairKey = Friendship.buildPairKey(userIdStr, otherParticipant.userId);
+            const blocked = await Friendship.findOne({ pairKey, status: 'BLOCKED' }).select('_id');
+            if (blocked) {
+              return replyAck({ success: false, message: 'Cannot send messages due to block status.' });
+            }
+          }
+        }
+
+        let replyToId = null;
+        if (replyTo) {
+          if (!mongoose.Types.ObjectId.isValid(replyTo)) {
+            return replyAck({ success: false, message: 'Invalid replyTo message ID.' });
+          }
+          replyToId = replyTo;
+        }
+
+        const message = new Message({
+          conversationId: conversation._id,
+          senderId: userIdStr,
+          messageType: 'TEXT',
+          content: trimmedContent,
+          attachments: [],
+          replyTo: replyToId
+        });
+        await message.save();
+
+        conversation.lastMessage = {
+          messageId: message._id,
+          senderId: userIdStr,
+          content: trimmedContent,
+          messageType: 'TEXT',
+          createdAt: message.createdAt
+        };
+        const senderParticipant = conversation.participants.find(
+          (p) => String(p.userId) === userIdStr
+        );
+        if (senderParticipant) {
+          senderParticipant.lastReadAt = message.createdAt;
+        }
+        await conversation.save();
+
+        const populated = await Message.findById(message._id)
+          .populate('senderId', '_id name email avatar')
+          .populate({
+            path: 'replyTo',
+            select: '_id senderId content messageType status createdAt',
+            populate: { path: 'senderId', select: '_id name avatar' }
+          });
+
+        const clientMessage = {
+          ...populated.toObject(),
+          isDeleted: false,
+          clientTempId: clientTempId || null
+        };
+
+        // Stop typing indicator and broadcast new message
+        socket.to(getConversationRoom(conversation._id)).emit('chat:stop_typing', {
+          conversationId: String(conversation._id),
+          userId: userIdStr
+        });
+
+        emitToConversation(conversation._id, 'chat:message:new', clientMessage);
+        const participantUserIds = conversation.participants.map((p) => String(p.userId));
+        emitToUsers(participantUserIds, 'chat:conversation:updated', {
+          conversationId: conversation._id,
+          lastMessage: conversation.lastMessage,
+          updatedAt: conversation.updatedAt,
+          message: clientMessage
+        });
+
+        return replyAck({ success: true, data: clientMessage });
+      } catch (err) {
+        console.error('[Socket]: chat:message:send error:', err.message);
+        return replyAck({ success: false, message: 'Server error while sending message.' });
+      }
     });
 
     socket.on('disconnect', (reason) => {

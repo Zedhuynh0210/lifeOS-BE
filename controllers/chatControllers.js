@@ -365,7 +365,7 @@ exports.sendMessage = async (req, res) => {
     const myId = req.user._id;
     const { id } = req.params;
     const rawContent = req.body.content !== undefined ? String(req.body.content).trim() : '';
-    const { replyTo } = req.body;
+    const { replyTo, clientTempId } = req.body;
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
       if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
@@ -492,7 +492,10 @@ exports.sendMessage = async (req, res) => {
         populate: { path: 'senderId', select: '_id name avatar' }
       });
 
-    const clientMessage = formatMessageForClient(populatedMessage);
+    const clientMessage = {
+      ...formatMessageForClient(populatedMessage),
+      clientTempId: clientTempId || null
+    };
 
     // Emit realtime to room + update sidebar conversation list for all participants
     emitToConversation(conversation._id, 'chat:message:new', clientMessage);

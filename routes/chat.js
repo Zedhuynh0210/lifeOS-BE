@@ -155,6 +155,9 @@ router.get('/conversations/:id/messages', authenticateToken, chatController.getM
  *               replyTo:
  *                 type: string
  *                 description: Optional message ID being replied to
+ *               clientTempId:
+ *                 type: string
+ *                 description: Optional client-generated temporary ID for Optimistic UI matching
  *         multipart/form-data:
  *           schema:
  *             type: object
@@ -162,6 +165,8 @@ router.get('/conversations/:id/messages', authenticateToken, chatController.getM
  *               content:
  *                 type: string
  *               replyTo:
+ *                 type: string
+ *               clientTempId:
  *                 type: string
  *               file:
  *                 type: string
