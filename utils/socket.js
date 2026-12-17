@@ -3,12 +3,54 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const Notification = require('../models/Notification');
 const Task = require('../models/Task');
+const Friendship = require('../models/Friendship');
+const Conversation = require('../models/Conversation');
 const { clearUserCache } = require('./cache');
 
 let io = null;
+// Map<userIdString, Set<socketId>> for multi-tab/multi-device online presence
+const onlineUserSockets = new Map();
 
 function getUserRoom(userId) {
   return `user:${String(userId)}`;
+}
+
+function getConversationRoom(conversationId) {
+  return `conversation:${String(conversationId)}`;
+}
+
+function isUserOnline(userId) {
+  const sockets = onlineUserSockets.get(String(userId));
+  return Boolean(sockets && sockets.size > 0);
+}
+
+function getOnlineUserIds(userIds = []) {
+  return userIds
+    .map((id) => String(id))
+    .filter((id) => isUserOnline(id));
+}
+
+async function notifyFriendsPresence(userId, isOnline) {
+  if (!io || !userId) return;
+  try {
+    const friendships = await Friendship.find({
+      status: 'ACCEPTED',
+      $or: [{ requester: userId }, { recipient: userId }]
+    }).select('requester recipient');
+
+    const payload = {
+      userId: String(userId),
+      isOnline,
+      timestamp: new Date().toISOString()
+    };
+
+    friendships.forEach((f) => {
+      const friendId = String(f.requester) === String(userId) ? f.recipient : f.requester;
+      emitToUser(friendId, 'presence:update', payload);
+    });
+  } catch (err) {
+    console.error('[Socket]: Failed to notify friends presence:', err.message);
+  }
 }
 
 /**
@@ -30,6 +72,25 @@ function extractToken(socket) {
 function emitToUser(userId, event, payload) {
   if (!io || !userId) return;
   io.to(getUserRoom(userId)).emit(event, payload);
+}
+
+/**
+ * Emit an event to multiple users (deduplicated).
+ */
+function emitToUsers(userIds, event, payload) {
+  if (!io || !Array.isArray(userIds)) return;
+  const uniqueIds = new Set(userIds.map((id) => String(id)));
+  uniqueIds.forEach((uid) => {
+    io.to(getUserRoom(uid)).emit(event, payload);
+  });
+}
+
+/**
+ * Emit an event to all sockets currently joined to a conversation room.
+ */
+function emitToConversation(conversationId, event, payload) {
+  if (!io || !conversationId) return;
+  io.to(getConversationRoom(conversationId)).emit(event, payload);
 }
 
 /**
@@ -213,20 +274,92 @@ function initSocket(httpServer, corsOptions = {}) {
   });
 
   io.on('connection', (socket) => {
-    const room = getUserRoom(socket.userId);
+    const userIdStr = socket.userId;
+    const room = getUserRoom(userIdStr);
     socket.join(room);
-    console.log(`[Socket]: User ${socket.userId} connected (${socket.id})`);
+
+    // Track online presence
+    const existingSet = onlineUserSockets.get(userIdStr) || new Set();
+    const wasOffline = existingSet.size === 0;
+    existingSet.add(socket.id);
+    onlineUserSockets.set(userIdStr, existingSet);
+
+    if (wasOffline) {
+      notifyFriendsPresence(userIdStr, true);
+    }
+
+    console.log(`[Socket]: User ${userIdStr} connected (${socket.id})`);
 
     // Push initial unread count right after connection
-    emitUnreadCount(socket.userId);
+    emitUnreadCount(userIdStr);
 
     // Allow client to trigger deadline check over socket
     socket.on('tasks:check-deadlines', () => {
       handleSocketCheckDeadlines(socket);
     });
 
+    // Chat room join/leave & typing indicators
+    socket.on('chat:join', async (payload = {}, ack) => {
+      try {
+        const conversationId = typeof payload === 'string' ? payload : payload.conversationId;
+        if (!conversationId) {
+          if (typeof ack === 'function') ack({ success: false, message: 'conversationId is required.' });
+          return;
+        }
+        const conversation = await Conversation.findOne({
+          _id: conversationId,
+          status: 'ACTIVE',
+          'participants.userId': userIdStr
+        }).select('_id');
+
+        if (!conversation) {
+          if (typeof ack === 'function') ack({ success: false, message: 'Conversation not found or access denied.' });
+          return;
+        }
+
+        socket.join(getConversationRoom(conversationId));
+        if (typeof ack === 'function') ack({ success: true, conversationId });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ success: false, message: err.message });
+      }
+    });
+
+    socket.on('chat:leave', (payload = {}) => {
+      const conversationId = typeof payload === 'string' ? payload : payload.conversationId;
+      if (conversationId) {
+        socket.leave(getConversationRoom(conversationId));
+      }
+    });
+
+    socket.on('chat:typing', (payload = {}) => {
+      const conversationId = typeof payload === 'string' ? payload : payload.conversationId;
+      if (!conversationId) return;
+      socket.to(getConversationRoom(conversationId)).emit('chat:typing', {
+        conversationId,
+        userId: userIdStr,
+        name: socket.user?.name || ''
+      });
+    });
+
+    socket.on('chat:stop_typing', (payload = {}) => {
+      const conversationId = typeof payload === 'string' ? payload : payload.conversationId;
+      if (!conversationId) return;
+      socket.to(getConversationRoom(conversationId)).emit('chat:stop_typing', {
+        conversationId,
+        userId: userIdStr
+      });
+    });
+
     socket.on('disconnect', (reason) => {
-      console.log(`[Socket]: User ${socket.userId} disconnected (${reason})`);
+      const sockets = onlineUserSockets.get(userIdStr);
+      if (sockets) {
+        sockets.delete(socket.id);
+        if (sockets.size === 0) {
+          onlineUserSockets.delete(userIdStr);
+          notifyFriendsPresence(userIdStr, false);
+        }
+      }
+      console.log(`[Socket]: User ${userIdStr} disconnected (${reason})`);
     });
   });
 
@@ -240,7 +373,11 @@ function getIO() {
 module.exports = {
   initSocket,
   getIO,
+  isUserOnline,
+  getOnlineUserIds,
   emitToUser,
+  emitToUsers,
+  emitToConversation,
   emitNewNotification,
   emitUnreadCount,
   emitNotificationUpdated,

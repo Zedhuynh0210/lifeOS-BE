@@ -23,8 +23,12 @@ const notificationSchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ['OVERDUE', 'APPROACHING', 'GENERAL'],
+    enum: ['OVERDUE', 'APPROACHING', 'GENERAL', 'FRIEND_REQUEST', 'FRIEND_ACCEPTED', 'CHAT_MESSAGE'],
     default: 'GENERAL'
+  },
+  metadata: {
+    type: mongoose.Schema.Types.Mixed,
+    default: null
   },
   isRead: {
     type: Boolean,

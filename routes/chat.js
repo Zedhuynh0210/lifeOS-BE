@@ -1,0 +1,243 @@
+const express = require('express');
+const router = express.Router();
+const chatController = require('../controllers/chatControllers');
+const { authenticateToken } = require('../middleware/auth');
+const uploadAttachment = require('../middleware/uploadAttachment');
+
+/**
+ * @swagger
+ * tags:
+ *   name: Chat
+ *   description: Realtime 1-1 and group chat conversations & messaging
+ */
+
+/**
+ * @swagger
+ * /chat/conversations:
+ *   get:
+ *     summary: List all active conversations for the authenticated user
+ *     description: Returns direct and group conversations sorted by latest activity, including unreadCount, lastMessage, and participants' online status.
+ *     tags: [Chat]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Conversations retrieved successfully
+ *       401:
+ *         description: Unauthorized
+ */
+router.get('/conversations', authenticateToken, chatController.getConversations);
+
+/**
+ * @swagger
+ * /chat/conversations/direct:
+ *   post:
+ *     summary: Open or create a 1-1 direct conversation with a friend
+ *     tags: [Chat]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - participantId
+ *             properties:
+ *               participantId:
+ *                 type: string
+ *                 description: Friend's user MongoDB ID
+ *     responses:
+ *       200:
+ *         description: Direct conversation opened successfully
+ *       400:
+ *         description: Invalid participantId
+ *       403:
+ *         description: Users are not friends or blocked
+ */
+router.post('/conversations/direct', authenticateToken, chatController.openDirectConversation);
+
+/**
+ * @swagger
+ * /chat/conversations/group:
+ *   post:
+ *     summary: Create a new group chat conversation
+ *     tags: [Chat]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - name
+ *               - participantIds
+ *             properties:
+ *               name:
+ *                 type: string
+ *                 example: Team LifeOS
+ *               participantIds:
+ *                 type: array
+ *                 items:
+ *                   type: string
+ *                 description: Array of other user IDs to include in the group
+ *     responses:
+ *       201:
+ *         description: Group conversation created successfully
+ *       400:
+ *         description: Missing name or valid participants
+ */
+router.post('/conversations/group', authenticateToken, chatController.createGroupConversation);
+
+/**
+ * @swagger
+ * /chat/conversations/{id}/messages:
+ *   get:
+ *     summary: Fetch message history for a conversation (cursor-based pagination)
+ *     tags: [Chat]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Conversation MongoDB ID
+ *       - in: query
+ *         name: before
+ *         schema:
+ *           type: string
+ *         description: Optional cursor (oldest loaded message ID) to load earlier messages
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           default: 30
+ *           maximum: 100
+ *     responses:
+ *       200:
+ *         description: Messages retrieved successfully
+ *       404:
+ *         description: Conversation not found or access denied
+ */
+router.get('/conversations/:id/messages', authenticateToken, chatController.getMessages);
+
+/**
+ * @swagger
+ * /chat/conversations/{id}/messages:
+ *   post:
+ *     summary: Send a message (text and/or image/file attachment) in a conversation
+ *     description: Accepts application/json or multipart/form-data (with optional `file` field). Saves to MongoDB and emits realtime Socket.IO events.
+ *     tags: [Chat]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Conversation MongoDB ID
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               content:
+ *                 type: string
+ *                 example: Chào bạn!
+ *               replyTo:
+ *                 type: string
+ *                 description: Optional message ID being replied to
+ *         multipart/form-data:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               content:
+ *                 type: string
+ *               replyTo:
+ *                 type: string
+ *               file:
+ *                 type: string
+ *                 format: binary
+ *     responses:
+ *       201:
+ *         description: Message sent successfully
+ *       400:
+ *         description: Empty message or invalid input
+ *       403:
+ *         description: Blocked
+ *       404:
+ *         description: Conversation not found
+ */
+router.post('/conversations/:id/messages', authenticateToken, (req, res, next) => {
+  const contentType = req.headers['content-type'] || '';
+  if (contentType.includes('multipart/form-data')) {
+    return uploadAttachment.single('file')(req, res, (err) => {
+      if (err) {
+        return res.status(400).json({
+          success: false,
+          message: err.message
+        });
+      }
+      next();
+    });
+  }
+  return next();
+}, chatController.sendMessage);
+
+/**
+ * @swagger
+ * /chat/conversations/{id}/read:
+ *   patch:
+ *     summary: Mark all messages in a conversation as read
+ *     tags: [Chat]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Conversation MongoDB ID
+ *     responses:
+ *       200:
+ *         description: Conversation marked as read
+ *       404:
+ *         description: Conversation not found or access denied
+ */
+router.patch('/conversations/:id/read', authenticateToken, chatController.markConversationAsRead);
+
+/**
+ * @swagger
+ * /chat/messages/{messageId}:
+ *   delete:
+ *     summary: Recall (soft delete) a sent message
+ *     tags: [Chat]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: messageId
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Message MongoDB ID
+ *     responses:
+ *       200:
+ *         description: Message recalled successfully
+ *       403:
+ *         description: Only sender can recall their own message
+ *       404:
+ *         description: Message not found
+ */
+router.delete('/messages/:messageId', authenticateToken, chatController.deleteMessage);
+
+module.exports = router;
