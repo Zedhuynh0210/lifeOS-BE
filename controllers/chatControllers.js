@@ -395,6 +395,37 @@ exports.getMessages = async (req, res) => {
   }
 };
 
+const URL_REGEX = /https?:\/\/[^\s<>()]+/gi;
+
+const cleanupUploadedFiles = (req) => {
+  const files = [];
+  if (req.file) files.push(req.file);
+  if (Array.isArray(req.files)) {
+    files.push(...req.files);
+  } else if (req.files && typeof req.files === 'object') {
+    Object.values(req.files).forEach((arr) => {
+      if (Array.isArray(arr)) files.push(...arr);
+    });
+  }
+  files.forEach((f) => {
+    if (f?.path && fs.existsSync(f.path)) {
+      fs.unlinkSync(f.path);
+    }
+  });
+};
+
+const extractUploadedFiles = (req) => {
+  const files = [];
+  if (req.file) files.push(req.file);
+  if (Array.isArray(req.files)) {
+    files.push(...req.files);
+  } else if (req.files && typeof req.files === 'object') {
+    if (Array.isArray(req.files.file)) files.push(...req.files.file);
+    if (Array.isArray(req.files.files)) files.push(...req.files.files);
+  }
+  return files;
+};
+
 // POST /chat/conversations/:id/messages
 exports.sendMessage = async (req, res) => {
   try {
@@ -402,9 +433,10 @@ exports.sendMessage = async (req, res) => {
     const { id } = req.params;
     const rawContent = req.body.content !== undefined ? String(req.body.content).trim() : '';
     const { replyTo, clientTempId } = req.body;
+    const uploadedFiles = extractUploadedFiles(req);
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
-      if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      cleanupUploadedFiles(req);
       return res.status(400).json({
         success: false,
         message: 'Invalid conversation ID.'
@@ -418,7 +450,7 @@ exports.sendMessage = async (req, res) => {
     });
 
     if (!conversation) {
-      if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      cleanupUploadedFiles(req);
       return res.status(404).json({
         success: false,
         message: 'Conversation not found or access denied.'
@@ -434,7 +466,7 @@ exports.sendMessage = async (req, res) => {
         const pairKey = Friendship.buildPairKey(myId, otherParticipant.userId);
         const rel = await Friendship.findOne({ pairKey, status: 'BLOCKED' }).select('_id');
         if (rel) {
-          if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+          cleanupUploadedFiles(req);
           return res.status(403).json({
             success: false,
             message: 'Cannot send messages due to block status.'
@@ -443,7 +475,7 @@ exports.sendMessage = async (req, res) => {
       }
     }
 
-    if (!rawContent && !req.file) {
+    if (!rawContent && uploadedFiles.length === 0) {
       return res.status(400).json({
         success: false,
         message: 'Message content or file attachment is required.'
@@ -453,7 +485,7 @@ exports.sendMessage = async (req, res) => {
     let replyToId = null;
     if (replyTo) {
       if (!mongoose.Types.ObjectId.isValid(replyTo)) {
-        if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+        cleanupUploadedFiles(req);
         return res.status(400).json({
           success: false,
           message: 'Invalid replyTo message ID.'
@@ -465,32 +497,35 @@ exports.sendMessage = async (req, res) => {
     const attachments = [];
     let messageType = 'TEXT';
 
-    if (req.file) {
-      let fileUrl = '';
-      if (isCloudinaryConfigured) {
-        try {
-          const uploadResult = await cloudinary.uploader.upload(req.file.path, {
-            folder: 'lifeos/chat',
-            resource_type: 'auto'
-          });
-          fileUrl = uploadResult.secure_url;
-          if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-        } catch (uploadError) {
-          console.error('Cloudinary chat upload error, falling back to local storage:', uploadError);
-          fileUrl = `/uploads/attachments/${req.file.filename}`;
+    if (uploadedFiles.length > 0) {
+      for (const file of uploadedFiles) {
+        let fileUrl = '';
+        if (isCloudinaryConfigured) {
+          try {
+            const uploadResult = await cloudinary.uploader.upload(file.path, {
+              folder: 'lifeos/chat',
+              resource_type: 'auto'
+            });
+            fileUrl = uploadResult.secure_url;
+            if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+          } catch (uploadError) {
+            console.error('Cloudinary chat upload error, falling back to local storage:', uploadError);
+            fileUrl = `/uploads/attachments/${file.filename}`;
+          }
+        } else {
+          fileUrl = `/uploads/attachments/${file.filename}`;
         }
-      } else {
-        fileUrl = `/uploads/attachments/${req.file.filename}`;
+
+        attachments.push({
+          url: fileUrl,
+          filename: file.originalname,
+          mimetype: file.mimetype,
+          size: file.size
+        });
       }
 
-      const isImage = req.file.mimetype && req.file.mimetype.startsWith('image/');
-      messageType = isImage ? 'IMAGE' : 'FILE';
-      attachments.push({
-        url: fileUrl,
-        filename: req.file.originalname,
-        mimetype: req.file.mimetype,
-        size: req.file.size
-      });
+      const allImages = attachments.every((a) => a.mimetype && a.mimetype.startsWith('image/'));
+      messageType = allImages ? 'IMAGE' : 'FILE';
     }
 
     const message = new Message({
@@ -504,7 +539,16 @@ exports.sendMessage = async (req, res) => {
     await message.save();
 
     // Update conversation lastMessage and sender's lastReadAt
-    const previewContent = rawContent || (messageType === 'IMAGE' ? '[Hình ảnh]' : '[Tệp đính kèm]');
+    let previewContent = rawContent;
+    if (!previewContent) {
+      if (attachments.length > 1) {
+        previewContent = messageType === 'IMAGE'
+          ? `[${attachments.length} hình ảnh]`
+          : `[${attachments.length} tệp đính kèm]`;
+      } else {
+        previewContent = messageType === 'IMAGE' ? '[Hình ảnh]' : '[Tệp đính kèm]';
+      }
+    }
     conversation.lastMessage = {
       messageId: message._id,
       senderId: myId,
@@ -549,11 +593,174 @@ exports.sendMessage = async (req, res) => {
       data: clientMessage
     });
   } catch (error) {
-    if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+    cleanupUploadedFiles(req);
     console.error('Send message error:', error);
     return res.status(500).json({
       success: false,
       message: 'Server error while sending message.',
+      error: error.message
+    });
+  }
+};
+
+// GET /chat/conversations/:id/media?type=MEDIA|FILES|LINKS&page=1&limit=30
+exports.getConversationMedia = async (req, res) => {
+  try {
+    const myId = req.user._id;
+    const { id } = req.params;
+    const type = req.query.type ? String(req.query.type).toUpperCase() : 'MEDIA';
+    const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 30, 1), 100);
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid conversation ID.'
+      });
+    }
+
+    if (!['MEDIA', 'FILES', 'LINKS'].includes(type)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Query parameter type must be MEDIA, FILES, or LINKS.'
+      });
+    }
+
+    const conversation = await Conversation.findOne({
+      _id: id,
+      status: 'ACTIVE',
+      'participants.userId': myId
+    }).select('_id');
+
+    if (!conversation) {
+      return res.status(404).json({
+        success: false,
+        message: 'Conversation not found or access denied.'
+      });
+    }
+
+    const baseFilter = {
+      conversationId: id,
+      status: 'ACTIVE',
+      deletedFor: { $ne: myId }
+    };
+
+    const mediaQuery = {
+      ...baseFilter,
+      'attachments.mimetype': { $regex: /^(image|video)\//i }
+    };
+
+    const filesQuery = {
+      ...baseFilter,
+      attachments: {
+        $elemMatch: {
+          mimetype: { $not: /^(image|video)\//i }
+        }
+      }
+    };
+
+    const linksQuery = {
+      ...baseFilter,
+      content: { $regex: /https?:\/\/[^\s<>()]+/i }
+    };
+
+    const [mediaMessages, fileMessages, linkMessages] = await Promise.all([
+      Message.find(mediaQuery)
+        .sort({ _id: -1 })
+        .populate('senderId', '_id name avatar')
+        .lean(),
+      Message.find(filesQuery)
+        .sort({ _id: -1 })
+        .populate('senderId', '_id name avatar')
+        .lean(),
+      Message.find(linksQuery)
+        .sort({ _id: -1 })
+        .populate('senderId', '_id name avatar')
+        .lean()
+    ]);
+
+    const mediaItems = [];
+    mediaMessages.forEach((msg) => {
+      (msg.attachments || []).forEach((att) => {
+        if (att.mimetype && /^(image|video)\//i.test(att.mimetype)) {
+          mediaItems.push({
+            messageId: msg._id,
+            url: att.url,
+            filename: att.filename || '',
+            mimetype: att.mimetype,
+            size: att.size || 0,
+            mediaKind: att.mimetype.toLowerCase().startsWith('video/') ? 'VIDEO' : 'IMAGE',
+            sender: msg.senderId || null,
+            createdAt: msg.createdAt
+          });
+        }
+      });
+    });
+
+    const fileItems = [];
+    fileMessages.forEach((msg) => {
+      (msg.attachments || []).forEach((att) => {
+        if (!att.mimetype || !/^(image|video)\//i.test(att.mimetype)) {
+          fileItems.push({
+            messageId: msg._id,
+            url: att.url,
+            filename: att.filename || 'file',
+            mimetype: att.mimetype || 'application/octet-stream',
+            size: att.size || 0,
+            sender: msg.senderId || null,
+            createdAt: msg.createdAt
+          });
+        }
+      });
+    });
+
+    const linkItems = [];
+    linkMessages.forEach((msg) => {
+      const matches = (msg.content || '').match(URL_REGEX) || [];
+      const uniqueUrls = [...new Set(matches.map((u) => u.replace(/[.,!?;:]+$/, '')))];
+      uniqueUrls.forEach((url) => {
+        linkItems.push({
+          messageId: msg._id,
+          url,
+          content: msg.content,
+          sender: msg.senderId || null,
+          createdAt: msg.createdAt
+        });
+      });
+    });
+
+    const allItemsByType = {
+      MEDIA: mediaItems,
+      FILES: fileItems,
+      LINKS: linkItems
+    };
+
+    const selectedItems = allItemsByType[type];
+    const total = selectedItems.length;
+    const startIdx = (page - 1) * limit;
+    const pagedData = selectedItems.slice(startIdx, startIdx + limit);
+
+    return res.status(200).json({
+      success: true,
+      type,
+      counts: {
+        media: mediaItems.length,
+        files: fileItems.length,
+        links: linkItems.length
+      },
+      data: pagedData,
+      pagination: {
+        total,
+        page,
+        limit,
+        pages: Math.ceil(total / limit) || 1
+      }
+    });
+  } catch (error) {
+    console.error('Get conversation media error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while fetching conversation media.',
       error: error.message
     });
   }

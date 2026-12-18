@@ -171,6 +171,13 @@ router.get('/conversations/:id/messages', authenticateToken, chatController.getM
  *               file:
  *                 type: string
  *                 format: binary
+ *                 description: Single file attachment (backwards-compatible)
+ *               files:
+ *                 type: array
+ *                 items:
+ *                   type: string
+ *                   format: binary
+ *                 description: Multiple file attachments (up to 5 files per message)
  *     responses:
  *       201:
  *         description: Message sent successfully
@@ -184,7 +191,10 @@ router.get('/conversations/:id/messages', authenticateToken, chatController.getM
 router.post('/conversations/:id/messages', authenticateToken, (req, res, next) => {
   const contentType = req.headers['content-type'] || '';
   if (contentType.includes('multipart/form-data')) {
-    return uploadAttachment.single('file')(req, res, (err) => {
+    return uploadAttachment.fields([
+      { name: 'file', maxCount: 1 },
+      { name: 'files', maxCount: 5 }
+    ])(req, res, (err) => {
       if (err) {
         return res.status(400).json({
           success: false,
@@ -196,6 +206,50 @@ router.post('/conversations/:id/messages', authenticateToken, (req, res, next) =
   }
   return next();
 }, chatController.sendMessage);
+
+/**
+ * @swagger
+ * /chat/conversations/{id}/media:
+ *   get:
+ *     summary: Retrieve shared media (images/videos), files, or links in a conversation
+ *     description: Powers the conversation's Media / Files / Links side panel. Automatically excludes recalled messages and messages deleted for the current user.
+ *     tags: [Chat]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Conversation MongoDB ID
+ *       - in: query
+ *         name: type
+ *         schema:
+ *           type: string
+ *           enum: [MEDIA, FILES, LINKS]
+ *           default: MEDIA
+ *         description: Category of shared items to retrieve
+ *       - in: query
+ *         name: page
+ *         schema:
+ *           type: integer
+ *           default: 1
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           default: 30
+ *           maximum: 100
+ *     responses:
+ *       200:
+ *         description: Shared media, files, or links retrieved successfully
+ *       400:
+ *         description: Invalid conversation ID or type parameter
+ *       404:
+ *         description: Conversation not found or access denied
+ */
+router.get('/conversations/:id/media', authenticateToken, chatController.getConversationMedia);
 
 /**
  * @swagger
