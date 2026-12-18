@@ -46,7 +46,7 @@ const { authenticateToken } = require('../middleware/auth');
  *       404:
  *         description: Conversation not found
  *       409:
- *         description: A call is already active in this conversation
+ *         description: Conflict - CALL_ALREADY_ACTIVE, CALLER_BUSY, or CALLEE_BUSY (target user is busy in another call)
  *       503:
  *         description: LiveKit environment variables are not configured
  */
@@ -77,6 +77,8 @@ router.post('/start', authenticateToken, callController.startCall);
  *         description: Not a participant of this call
  *       404:
  *         description: Call session not found
+ *       409:
+ *         description: CALLER_BUSY - user is already joined in another active call
  */
 router.post('/:id/join', authenticateToken, callController.joinCall);
 
@@ -100,6 +102,8 @@ router.post('/:id/join', authenticateToken, callController.joinCall);
  *         description: Call rejected
  *       404:
  *         description: Call session not found
+ *       409:
+ *         description: CALLER_BUSY - user is already joined in another active call
  */
 router.post('/:id/reject', authenticateToken, callController.rejectCall);
 
@@ -135,6 +139,8 @@ router.post('/:id/reject', authenticateToken, callController.rejectCall);
  *         description: Call ended or left successfully
  *       404:
  *         description: Call session not found
+ *       409:
+ *         description: CALLER_BUSY - user is already joined in another active call
  */
 router.post('/:id/end', authenticateToken, callController.endCall);
 

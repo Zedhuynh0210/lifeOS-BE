@@ -4,7 +4,40 @@ const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const Friendship = require('../models/Friendship');
 const { createLiveKitToken, isLiveKitConfigured } = require('../utils/livekit');
-const { emitToUsers, emitToConversation } = require('../utils/socket');
+const { emitToUser, emitToUsers, emitToConversation } = require('../utils/socket');
+
+// Find which users among `userIds` are currently RINGING or JOINED in any active call
+const findBusyUserIds = async (userIds, { excludeCallId = null, statuses = ['RINGING', 'JOINED'] } = {}) => {
+  if (!Array.isArray(userIds) || userIds.length === 0) return new Set();
+
+  const query = {
+    status: { $in: ['RINGING', 'ONGOING'] },
+    participants: {
+      $elemMatch: {
+        userId: { $in: userIds },
+        status: { $in: statuses }
+      }
+    }
+  };
+  if (excludeCallId) {
+    query._id = { $ne: excludeCallId };
+  }
+
+  const activeCalls = await CallSession.find(query).select('participants').lean();
+  const targetSet = new Set(userIds.map(String));
+  const busySet = new Set();
+
+  activeCalls.forEach((call) => {
+    (call.participants || []).forEach((p) => {
+      const uid = String(p.userId);
+      if (targetSet.has(uid) && statuses.includes(p.status)) {
+        busySet.add(uid);
+      }
+    });
+  });
+
+  return busySet;
+};
 
 // In-memory timers to auto-mark unanswered calls as MISSED after 45 seconds
 const ringingTimers = new Map();
@@ -217,15 +250,63 @@ exports.startCall = async (req, res) => {
       });
     }
 
+    // Check if caller is already in another active call
+    const busyCaller = await findBusyUserIds([myId]);
+    if (busyCaller.size > 0) {
+      return res.status(409).json({
+        success: false,
+        code: 'CALLER_BUSY',
+        message: 'You are already in another active call.'
+      });
+    }
+
+    // Check if callee(s) are busy in another active call
+    const allMemberIds = conversation.participants.map((p) => String(p.userId?._id || p.userId));
+    const rawCalleeIds = allMemberIds.filter((uid) => uid !== String(myId));
+    const busyCalleeSet = await findBusyUserIds(rawCalleeIds);
+    const busyUserIds = [...busyCalleeSet];
+
+    if (conversation.type === 'DIRECT' && busyUserIds.length > 0) {
+      const busyPayload = {
+        conversationId: String(conversationId),
+        busyUserIds,
+        message: 'User is currently busy in another call.'
+      };
+      emitToUser(myId, 'call:busy', busyPayload);
+      return res.status(409).json({
+        success: false,
+        code: 'CALLEE_BUSY',
+        message: 'User is currently busy in another call.',
+        data: { busyUserIds }
+      });
+    }
+
+    if (conversation.type === 'GROUP' && rawCalleeIds.length > 0 && busyUserIds.length === rawCalleeIds.length) {
+      const busyPayload = {
+        conversationId: String(conversationId),
+        busyUserIds,
+        message: 'All other participants are currently busy in another call.'
+      };
+      emitToUser(myId, 'call:busy', busyPayload);
+      return res.status(409).json({
+        success: false,
+        code: 'CALLEE_BUSY',
+        message: 'All other participants are currently busy in another call.',
+        data: { busyUserIds }
+      });
+    }
+
     const now = new Date();
     const roomName = `lifeos_call_${conversationId}_${Date.now()}`;
 
     const participants = conversation.participants.map((p) => {
       const uid = p.userId?._id || p.userId;
-      const isInitiator = String(uid) === String(myId);
+      const uidStr = String(uid);
+      const isInitiator = uidStr === String(myId);
+      const isBusy = busyCalleeSet.has(uidStr);
       return {
         userId: uid,
-        status: isInitiator ? 'JOINED' : 'RINGING',
+        status: isInitiator ? 'JOINED' : (isBusy ? 'MISSED' : 'RINGING'),
         joinedAt: isInitiator ? now : null
       };
     });
@@ -253,10 +334,10 @@ exports.startCall = async (req, res) => {
     });
 
     const allParticipantIds = participants.map((p) => String(p.userId));
-    const calleeIds = allParticipantIds.filter((uid) => uid !== String(myId));
+    const availableCalleeIds = rawCalleeIds.filter((uid) => !busyCalleeSet.has(uid));
 
-    // Ring all callees via Socket.IO
-    emitToUsers(calleeIds, 'call:incoming', {
+    // Ring only available (non-busy) callees via Socket.IO
+    emitToUsers(availableCalleeIds, 'call:incoming', {
       callId: String(callSession._id),
       conversationId: String(conversationId),
       conversationType: conversation.type,
@@ -279,7 +360,8 @@ exports.startCall = async (req, res) => {
       message: 'Call initiated successfully.',
       data: {
         callSession,
-        livekit
+        livekit,
+        busyUserIds
       }
     });
   } catch (error) {
@@ -334,6 +416,19 @@ exports.joinCall = async (req, res) => {
       return res.status(403).json({
         success: false,
         message: 'You are not a participant of this call.'
+      });
+    }
+
+    // Prevent joining if user is currently joined in another active call
+    const alreadyInAnotherCall = await findBusyUserIds([myId], {
+      excludeCallId: callSession._id,
+      statuses: ['JOINED']
+    });
+    if (alreadyInAnotherCall.size > 0) {
+      return res.status(409).json({
+        success: false,
+        code: 'CALLER_BUSY',
+        message: 'Please end your current call before joining another call.'
       });
     }
 
@@ -437,6 +532,19 @@ exports.rejectCall = async (req, res) => {
       });
     }
 
+    // Prevent joining if user is currently joined in another active call
+    const alreadyInAnotherCall = await findBusyUserIds([myId], {
+      excludeCallId: callSession._id,
+      statuses: ['JOINED']
+    });
+    if (alreadyInAnotherCall.size > 0) {
+      return res.status(409).json({
+        success: false,
+        code: 'CALLER_BUSY',
+        message: 'Please end your current call before joining another call.'
+      });
+    }
+
     participant.status = 'REJECTED';
 
     const conversation = await Conversation.findById(callSession.conversationId);
@@ -529,6 +637,19 @@ exports.endCall = async (req, res) => {
       return res.status(403).json({
         success: false,
         message: 'You are not a participant of this call.'
+      });
+    }
+
+    // Prevent joining if user is currently joined in another active call
+    const alreadyInAnotherCall = await findBusyUserIds([myId], {
+      excludeCallId: callSession._id,
+      statuses: ['JOINED']
+    });
+    if (alreadyInAnotherCall.size > 0) {
+      return res.status(409).json({
+        success: false,
+        code: 'CALLER_BUSY',
+        message: 'Please end your current call before joining another call.'
       });
     }
 
