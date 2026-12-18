@@ -38,7 +38,7 @@ const lastMessageSchema = new mongoose.Schema({
   },
   messageType: {
     type: String,
-    enum: ['TEXT', 'IMAGE', 'FILE', 'SYSTEM'],
+    enum: ['TEXT', 'IMAGE', 'FILE', 'SYSTEM', 'CALL'],
     default: 'TEXT'
   },
   createdAt: {

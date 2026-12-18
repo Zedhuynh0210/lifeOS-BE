@@ -32,7 +32,7 @@ const messageSchema = new mongoose.Schema({
   },
   messageType: {
     type: String,
-    enum: ['TEXT', 'IMAGE', 'FILE', 'SYSTEM'],
+    enum: ['TEXT', 'IMAGE', 'FILE', 'SYSTEM', 'CALL'],
     default: 'TEXT'
   },
   content: {
@@ -48,6 +48,27 @@ const messageSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Message',
     default: null
+  },
+  callInfo: {
+    callSessionId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'CallSession',
+      default: null
+    },
+    callType: {
+      type: String,
+      enum: ['AUDIO', 'VIDEO', null],
+      default: null
+    },
+    callStatus: {
+      type: String,
+      enum: ['ENDED', 'MISSED', 'REJECTED', 'CANCELLED', null],
+      default: null
+    },
+    durationSeconds: {
+      type: Number,
+      default: 0
+    }
   },
   status: {
     type: String,

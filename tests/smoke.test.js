@@ -6,6 +6,7 @@ const http = require('node:http');
 
 test('All Mongoose models load cleanly', () => {
   const models = [
+    'CallSession',
     'Category',
     'Conversation',
     'Expense',
@@ -29,6 +30,7 @@ test('All Mongoose models load cleanly', () => {
 test('All controllers load cleanly without hard-delete handlers', () => {
   const controllers = [
     'calendarControllers',
+    'callControllers',
     'categoryControllers',
     'chatControllers',
     'expenseControllers',
@@ -151,11 +153,13 @@ test('Express app serves /health and protects /tasks with auth middleware', asyn
     const invalidRefreshBody = await invalidRefreshRes.json();
     assert.equal(invalidRefreshBody.code, 'REFRESH_TOKEN_INVALID');
 
-    // Friends & Chat routes must be protected by auth middleware
+    // Friends, Chat & Calls routes must be protected by auth middleware
     const friendsRes = await fetch(`${baseUrl}/friends`);
     assert.equal(friendsRes.status, 401);
     const chatRes = await fetch(`${baseUrl}/chat/conversations`);
     assert.equal(chatRes.status, 401);
+    const callsRes = await fetch(`${baseUrl}/calls/history`);
+    assert.equal(callsRes.status, 401);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

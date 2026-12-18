@@ -40,6 +40,7 @@ var expensesRouter = require('./routes/expenses');
 var calendarRouter = require('./routes/calendar');
 var friendsRouter = require('./routes/friends');
 var chatRouter = require('./routes/chat');
+var callsRouter = require('./routes/calls');
 
 var app = express();
 
@@ -139,6 +140,7 @@ app.use('/expenses', expensesRouter);
 app.use('/calendar', calendarRouter);
 app.use('/friends', friendsRouter);
 app.use('/chat', chatRouter);
+app.use('/calls', callsRouter);
 
 // Disable caching for Swagger UI assets to prevent 304 browser cache issues
 app.use((req, res, next) => {
