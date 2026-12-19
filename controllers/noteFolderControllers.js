@@ -1,6 +1,7 @@
 const NoteFolder = require('../models/NoteFolder');
 const Note = require('../models/Note');
 const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
+const { checkResourceLimit } = require('../middleware/subscription');
 
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -44,6 +45,26 @@ exports.createNoteFolder = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: 'A folder with this name already exists.'
+      });
+    }
+
+    // Check subscription plan limit for note folders (FREE: 5, PLUS: 20, PRO: Unlimited)
+    const foldersCount = await NoteFolder.countDocuments({
+      userId: req.user._id,
+      status: { $nin: ['DELETED', 'PURGED'] }
+    });
+    const limitCheck = await checkResourceLimit(req.user._id, 'maxNoteFolders', foldersCount);
+    if (!limitCheck.allowed) {
+      return res.status(403).json({
+        success: false,
+        code: 'PLAN_LIMIT_REACHED',
+        message: `Your ${limitCheck.tier} plan allows up to ${limitCheck.limit} note folders. Please upgrade to create more.`,
+        data: {
+          resource: 'noteFolders',
+          current: limitCheck.current,
+          limit: limitCheck.limit,
+          currentTier: limitCheck.tier
+        }
       });
     }
 

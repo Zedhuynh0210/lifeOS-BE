@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { cloudinary, isCloudinaryConfigured } = require('../config/cloudinary');
 const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
+const { checkResourceLimit } = require('../middleware/subscription');
 
 // Create a new habit
 exports.createHabit = async (req, res) => {
@@ -27,6 +28,30 @@ exports.createHabit = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: 'Icon image file is required.'
+      });
+    }
+
+    // Check subscription plan limit for active habits (FREE: 5, PLUS: 20, PRO: Unlimited)
+    const activeHabitsCount = await Habit.countDocuments({
+      userId: req.user._id,
+      isActive: true,
+      status: { $nin: ['DELETED', 'PURGED'] }
+    });
+    const limitCheck = await checkResourceLimit(req.user._id, 'maxActiveHabits', activeHabitsCount);
+    if (!limitCheck.allowed) {
+      if (req.file && fs.existsSync(req.file.path)) {
+        fs.unlinkSync(req.file.path);
+      }
+      return res.status(403).json({
+        success: false,
+        code: 'PLAN_LIMIT_REACHED',
+        message: `Your ${limitCheck.tier} plan allows up to ${limitCheck.limit} active habits. Please upgrade to create more.`,
+        data: {
+          resource: 'habits',
+          current: limitCheck.current,
+          limit: limitCheck.limit,
+          currentTier: limitCheck.tier
+        }
       });
     }
 

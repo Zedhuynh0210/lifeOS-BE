@@ -23,7 +23,7 @@ const notificationSchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ['OVERDUE', 'APPROACHING', 'GENERAL', 'FRIEND_REQUEST', 'FRIEND_ACCEPTED', 'CHAT_MESSAGE'],
+    enum: ['OVERDUE', 'APPROACHING', 'GENERAL', 'FRIEND_REQUEST', 'FRIEND_ACCEPTED', 'CHAT_MESSAGE', 'PAYMENT'],
     default: 'GENERAL'
   },
   metadata: {

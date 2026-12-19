@@ -17,6 +17,8 @@ test('All Mongoose models load cleanly', () => {
     'Note',
     'NoteFolder',
     'Notification',
+    'PaymentTransaction',
+    'Subscription',
     'Task',
     'User',
   ];
@@ -39,6 +41,7 @@ test('All controllers load cleanly without hard-delete handlers', () => {
     'noteControllers',
     'noteFolderControllers',
     'notificationControllers',
+    'paymentControllers',
     'taskControllers',
     'userControllers',
   ];
@@ -160,6 +163,23 @@ test('Express app serves /health and protects /tasks with auth middleware', asyn
     assert.equal(chatRes.status, 401);
     const callsRes = await fetch(`${baseUrl}/calls/history`);
     assert.equal(callsRes.status, 401);
+
+    // Payments: /plans is public, /my-subscription is protected, /webhook accepts PayOS verification ping
+    const plansRes = await fetch(`${baseUrl}/payments/plans`);
+    assert.equal(plansRes.status, 200);
+    const plansBody = await plansRes.json();
+    assert.equal(plansBody.data.tiers.length, 3);
+    assert.equal(plansBody.data.billingPlans.length, 4);
+
+    const subRes = await fetch(`${baseUrl}/payments/my-subscription`);
+    assert.equal(subRes.status, 401);
+
+    const webhookPingRes = await fetch(`${baseUrl}/payments/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: '00', data: { orderCode: 123 } }),
+    });
+    assert.equal(webhookPingRes.status, 200);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

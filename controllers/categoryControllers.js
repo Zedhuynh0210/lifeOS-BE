@@ -1,6 +1,7 @@
 const Category = require('../models/Category');
 const Expense = require('../models/Expense');
 const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
+const { checkResourceLimit } = require('../middleware/subscription');
 
 // POST /categories (Create a new category)
 exports.createCategory = async (req, res) => {
@@ -37,6 +38,26 @@ exports.createCategory = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: `A category named "${name.trim()}" already exists for type ${normalizedType}.`
+      });
+    }
+
+    // Check subscription plan limit for categories (FREE: 5, PLUS: 20, PRO: Unlimited)
+    const categoriesCount = await Category.countDocuments({
+      userId: req.user._id,
+      status: { $nin: ['DELETED', 'PURGED'] }
+    });
+    const limitCheck = await checkResourceLimit(req.user._id, 'maxCategories', categoriesCount);
+    if (!limitCheck.allowed) {
+      return res.status(403).json({
+        success: false,
+        code: 'PLAN_LIMIT_REACHED',
+        message: `Your ${limitCheck.tier} plan allows up to ${limitCheck.limit} categories. Please upgrade to create more.`,
+        data: {
+          resource: 'categories',
+          current: limitCheck.current,
+          limit: limitCheck.limit,
+          currentTier: limitCheck.tier
+        }
       });
     }
 

@@ -6,6 +6,7 @@ const Friendship = require('../models/Friendship');
 const User = require('../models/User');
 const { cloudinary, isCloudinaryConfigured } = require('../config/cloudinary');
 const { isUserOnline, emitToUser, emitToConversation, emitToUsers } = require('../utils/socket');
+const { checkResourceLimit } = require('../middleware/subscription');
 
 const formatMessageForClient = (msg) => {
   const obj = typeof msg.toObject === 'function' ? msg.toObject() : { ...msg };
@@ -223,6 +224,29 @@ exports.createGroupConversation = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: 'Group name is required.'
+      });
+    }
+
+    // Check subscription plan limit for creating group chats (FREE: 0, PLUS: 5, PRO: Unlimited)
+    const groupCount = await Conversation.countDocuments({
+      type: 'GROUP',
+      adminId: myId,
+      status: 'ACTIVE'
+    });
+    const limitCheck = await checkResourceLimit(myId, 'maxGroupChats', groupCount);
+    if (!limitCheck.allowed) {
+      return res.status(403).json({
+        success: false,
+        code: limitCheck.limit === 0 ? 'UPGRADE_REQUIRED' : 'PLAN_LIMIT_REACHED',
+        message: limitCheck.limit === 0
+          ? 'Creating group chats requires the PLUS or PRO plan. Please upgrade your subscription.'
+          : `Your ${limitCheck.tier} plan allows creating up to ${limitCheck.limit} group chats. Please upgrade to PRO for unlimited groups.`,
+        data: {
+          resource: 'groupChats',
+          current: limitCheck.current,
+          limit: limitCheck.limit,
+          currentTier: limitCheck.tier
+        }
       });
     }
 
