@@ -1,3 +1,4 @@
+const Plan = require('../models/Plan');
 const Subscription = require('../models/Subscription');
 const PaymentTransaction = require('../models/PaymentTransaction');
 const Notification = require('../models/Notification');
@@ -5,7 +6,11 @@ const Habit = require('../models/Habit');
 const NoteFolder = require('../models/NoteFolder');
 const Category = require('../models/Category');
 const Conversation = require('../models/Conversation');
-const { TIER_ENTITLEMENTS, BILLING_PLANS, getBillingPlan } = require('../config/plans');
+const {
+  getAllPlansFromDB,
+  getBillingPlanAsync,
+  invalidatePlansCache
+} = require('../config/plans');
 const { getUserEntitlements } = require('../middleware/subscription');
 const {
   isPayOSConfigured,
@@ -35,7 +40,7 @@ const activateSubscriptionFromTransaction = async (tx, webhookData = null) => {
     return Subscription.findOne({ userId: tx.userId });
   }
 
-  const plan = getBillingPlan(tx.planCode);
+  const plan = await getBillingPlanAsync(tx.planCode, { includeInactive: true });
   if (!plan) return null;
 
   const now = new Date();
@@ -108,15 +113,28 @@ const activateSubscriptionFromTransaction = async (tx, webhookData = null) => {
   return sub;
 };
 
-// GET /payments/plans (Public)
+// GET /payments/plans (Public — reads live plans from MongoDB)
 exports.getPlans = async (req, res) => {
   try {
+    const tiers = await getAllPlansFromDB({ includeInactive: false });
+    const billingPlans = [];
+    tiers.forEach((t) => {
+      (t.billingOptions || [])
+        .filter((opt) => opt.isActive !== false)
+        .forEach((opt) => {
+          billingPlans.push({
+            ...opt,
+            tier: t.tier
+          });
+        });
+    });
+
     return res.status(200).json({
       success: true,
       data: {
         provider: isPayOSConfigured() ? 'PAYOS' : 'MOCK',
-        tiers: Object.values(TIER_ENTITLEMENTS),
-        billingPlans: Object.values(BILLING_PLANS)
+        tiers,
+        billingPlans
       }
     });
   } catch (error) {
@@ -169,11 +187,11 @@ exports.createCheckout = async (req, res) => {
     const userId = req.user._id;
     const { planCode, returnUrl, cancelUrl } = req.body;
 
-    const plan = getBillingPlan(planCode);
+    const plan = await getBillingPlanAsync(planCode);
     if (!plan) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid planCode. Choose PLUS_MONTHLY, PLUS_YEARLY, PRO_MONTHLY, or PRO_YEARLY.'
+        message: 'Invalid or inactive planCode. Choose an active PLUS or PRO billing plan.'
       });
     }
 
@@ -530,6 +548,222 @@ exports.getPaymentHistory = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while fetching payment history.',
+      error: error.message
+    });
+  }
+};
+
+// ======================== ADMIN PLAN MANAGEMENT ========================
+
+// GET /payments/admin/plans (ADMIN only — includes inactive plans)
+exports.adminGetPlans = async (req, res) => {
+  try {
+    const plans = await getAllPlansFromDB({ includeInactive: true });
+    return res.status(200).json({
+      success: true,
+      data: plans
+    });
+  } catch (error) {
+    console.error('Admin get plans error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while fetching plans for admin.',
+      error: error.message
+    });
+  }
+};
+
+// PUT /payments/admin/plans/:tier (ADMIN only — live update name, description, limits, features, billingOptions)
+exports.adminUpdatePlan = async (req, res) => {
+  try {
+    const tier = String(req.params.tier || '').toUpperCase();
+    if (!['FREE', 'PLUS', 'PRO'].includes(tier)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid tier. Must be FREE, PLUS, or PRO.'
+      });
+    }
+
+    // Ensure defaults are seeded first
+    await getAllPlansFromDB({ includeInactive: true });
+
+    const plan = await Plan.findOne({ tier });
+    if (!plan) {
+      return res.status(404).json({
+        success: false,
+        message: `Plan ${tier} not found.`
+      });
+    }
+
+    const { name, description, sortOrder, isActive, limits, features, billingOptions } = req.body;
+
+    if (name !== undefined) {
+      if (String(name).trim() === '') {
+        return res.status(400).json({ success: false, message: 'Plan name cannot be empty.' });
+      }
+      plan.name = String(name).trim();
+    }
+
+    if (description !== undefined) {
+      plan.description = String(description).trim();
+    }
+
+    if (sortOrder !== undefined) {
+      const parsedOrder = Number(sortOrder);
+      if (isNaN(parsedOrder)) {
+        return res.status(400).json({ success: false, message: 'sortOrder must be a number.' });
+      }
+      plan.sortOrder = parsedOrder;
+    }
+
+    if (isActive !== undefined) {
+      if (tier === 'FREE' && isActive === false) {
+        return res.status(400).json({
+          success: false,
+          message: 'Cannot deactivate the FREE default tier.'
+        });
+      }
+      plan.isActive = Boolean(isActive);
+    }
+
+    if (limits && typeof limits === 'object') {
+      const allowedLimitKeys = [
+        'maxActiveHabits',
+        'maxNoteFolders',
+        'maxCategories',
+        'maxGroupChats',
+        'maxChatFilesPerMessage'
+      ];
+      for (const key of allowedLimitKeys) {
+        if (limits[key] !== undefined) {
+          if (limits[key] === null) {
+            plan.limits[key] = null; // Unlimited
+          } else {
+            const val = Number(limits[key]);
+            if (isNaN(val) || val < 0 || !Number.isInteger(val)) {
+              return res.status(400).json({
+                success: false,
+                message: `Limit "${key}" must be a non-negative integer or null (unlimited).`
+              });
+            }
+            plan.limits[key] = val;
+          }
+        }
+      }
+    }
+
+    if (features && typeof features === 'object') {
+      const allowedFeatureKeys = [
+        'canCreateGroupChat',
+        'canHostMeeting',
+        'canUseAiTaskAnalysis',
+        'canUseFaceAttendance'
+      ];
+      for (const key of allowedFeatureKeys) {
+        if (features[key] !== undefined) {
+          plan.features[key] = Boolean(features[key]);
+        }
+      }
+    }
+
+    if (billingOptions !== undefined) {
+      if (!Array.isArray(billingOptions)) {
+        return res.status(400).json({
+          success: false,
+          message: 'billingOptions must be an array.'
+        });
+      }
+      for (const opt of billingOptions) {
+        if (!opt.code || !opt.name || !['MONTHLY', 'YEARLY'].includes(String(opt.billingCycle || '').toUpperCase())) {
+          return res.status(400).json({
+            success: false,
+            message: 'Each billingOption requires code, name, and billingCycle (MONTHLY or YEARLY).'
+          });
+        }
+        if (typeof opt.price !== 'number' || opt.price <= 0) {
+          return res.status(400).json({
+            success: false,
+            message: `Price for ${opt.code} must be a positive number.`
+          });
+        }
+        if (typeof opt.durationDays !== 'number' || opt.durationDays < 1) {
+          return res.status(400).json({
+            success: false,
+            message: `durationDays for ${opt.code} must be >= 1.`
+          });
+        }
+      }
+      plan.billingOptions = billingOptions.map((opt) => ({
+        code: String(opt.code).toUpperCase().trim(),
+        name: String(opt.name).trim(),
+        billingCycle: String(opt.billingCycle).toUpperCase(),
+        price: opt.price,
+        currency: opt.currency || 'VND',
+        durationDays: opt.durationDays,
+        discountPercent: opt.discountPercent || 0,
+        isActive: opt.isActive !== false
+      }));
+    }
+
+    await plan.save();
+    invalidatePlansCache();
+
+    return res.status(200).json({
+      success: true,
+      message: `Plan ${tier} updated successfully.`,
+      data: plan
+    });
+  } catch (error) {
+    console.error('Admin update plan error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while updating plan.',
+      error: error.message
+    });
+  }
+};
+
+// PATCH /payments/admin/plans/:tier/toggle (ADMIN only — quick enable/disable)
+exports.adminTogglePlan = async (req, res) => {
+  try {
+    const tier = String(req.params.tier || '').toUpperCase();
+    if (!['FREE', 'PLUS', 'PRO'].includes(tier)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid tier. Must be FREE, PLUS, or PRO.'
+      });
+    }
+
+    if (tier === 'FREE') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot toggle off the FREE default tier.'
+      });
+    }
+
+    await getAllPlansFromDB({ includeInactive: true });
+    const plan = await Plan.findOne({ tier });
+    if (!plan) {
+      return res.status(404).json({
+        success: false,
+        message: `Plan ${tier} not found.`
+      });
+    }
+
+    plan.isActive = req.body?.isActive !== undefined ? Boolean(req.body.isActive) : !plan.isActive;
+    await plan.save();
+    invalidatePlansCache();
+
+    return res.status(200).json({
+      success: true,
+      message: `Plan ${tier} is now ${plan.isActive ? 'active' : 'inactive'}.`,
+      data: plan
+    });
+  } catch (error) {
+    console.error('Admin toggle plan error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while toggling plan.',
       error: error.message
     });
   }

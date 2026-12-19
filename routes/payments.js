@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const paymentController = require('../controllers/paymentControllers');
-const { authenticateToken } = require('../middleware/auth');
+const { authenticateToken, authorizeRoles } = require('../middleware/auth');
 
 /**
  * @swagger
@@ -180,5 +180,159 @@ router.post('/mock-confirm/:orderCode', authenticateToken, paymentController.moc
  *         description: Payment history retrieved successfully
  */
 router.get('/history', authenticateToken, paymentController.getPaymentHistory);
+
+/**
+ * @swagger
+ * /payments/admin/plans:
+ *   get:
+ *     summary: "[Admin] List all subscription plans (including inactive)"
+ *     tags: [Payments]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: All plans retrieved successfully
+ *       401:
+ *         description: Unauthorized
+ *       403:
+ *         description: Admin role required
+ */
+router.get('/admin/plans', authenticateToken, authorizeRoles('ADMIN'), paymentController.adminGetPlans);
+
+/**
+ * @swagger
+ * /payments/admin/plans/{tier}:
+ *   put:
+ *     summary: "[Admin] Update a plan's name, description, limits, features, or pricing live"
+ *     description: Changes take effect immediately across the system without redeploying. Set any limit field to `null` for Unlimited.
+ *     tags: [Payments]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: tier
+ *         required: true
+ *         schema:
+ *           type: string
+ *           enum: [FREE, PLUS, PRO]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               name:
+ *                 type: string
+ *                 example: Plus
+ *               description:
+ *                 type: string
+ *                 example: Nâng cấp không gian cá nhân lên giới hạn 50
+ *               isActive:
+ *                 type: boolean
+ *                 example: true
+ *               limits:
+ *                 type: object
+ *                 properties:
+ *                   maxActiveHabits:
+ *                     type: integer
+ *                     nullable: true
+ *                     example: 50
+ *                   maxNoteFolders:
+ *                     type: integer
+ *                     nullable: true
+ *                     example: 50
+ *                   maxCategories:
+ *                     type: integer
+ *                     nullable: true
+ *                     example: 50
+ *                   maxGroupChats:
+ *                     type: integer
+ *                     nullable: true
+ *                     example: 5
+ *                   maxChatFilesPerMessage:
+ *                     type: integer
+ *                     example: 5
+ *               features:
+ *                 type: object
+ *                 properties:
+ *                   canCreateGroupChat:
+ *                     type: boolean
+ *                   canHostMeeting:
+ *                     type: boolean
+ *                   canUseAiTaskAnalysis:
+ *                     type: boolean
+ *                   canUseFaceAttendance:
+ *                     type: boolean
+ *               billingOptions:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   properties:
+ *                     code:
+ *                       type: string
+ *                       example: PLUS_MONTHLY
+ *                     name:
+ *                       type: string
+ *                       example: LifeOS Plus (Tháng)
+ *                     billingCycle:
+ *                       type: string
+ *                       enum: [MONTHLY, YEARLY]
+ *                     price:
+ *                       type: number
+ *                       example: 49000
+ *                     durationDays:
+ *                       type: integer
+ *                       example: 30
+ *                     discountPercent:
+ *                       type: number
+ *                       example: 0
+ *                     isActive:
+ *                       type: boolean
+ *                       example: true
+ *     responses:
+ *       200:
+ *         description: Plan updated successfully
+ *       400:
+ *         description: Validation error
+ *       403:
+ *         description: Admin role required
+ */
+router.put('/admin/plans/:tier', authenticateToken, authorizeRoles('ADMIN'), paymentController.adminUpdatePlan);
+
+/**
+ * @swagger
+ * /payments/admin/plans/{tier}/toggle:
+ *   patch:
+ *     summary: "[Admin] Enable or disable a paid plan (PLUS or PRO)"
+ *     tags: [Payments]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: tier
+ *         required: true
+ *         schema:
+ *           type: string
+ *           enum: [PLUS, PRO]
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               isActive:
+ *                 type: boolean
+ *                 description: Optional explicit boolean; if omitted, toggles current state
+ *     responses:
+ *       200:
+ *         description: Plan status toggled successfully
+ *       400:
+ *         description: Cannot disable FREE tier or invalid tier
+ *       403:
+ *         description: Admin role required
+ */
+router.patch('/admin/plans/:tier/toggle', authenticateToken, authorizeRoles('ADMIN'), paymentController.adminTogglePlan);
 
 module.exports = router;

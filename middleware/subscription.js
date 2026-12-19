@@ -1,5 +1,5 @@
 const Subscription = require('../models/Subscription');
-const { getTierEntitlements } = require('../config/plans');
+const { getTierEntitlementsAsync } = require('../config/plans');
 
 /**
  * Resolve a user's current active subscription tier, limits, and feature flags.
@@ -10,7 +10,7 @@ const getUserEntitlements = async (userId) => {
   let sub = await Subscription.findOne({ userId });
 
   if (!sub) {
-    const freeInfo = getTierEntitlements('FREE');
+    const freeInfo = await getTierEntitlementsAsync('FREE');
     return {
       tier: 'FREE',
       planCode: 'FREE',
@@ -31,7 +31,7 @@ const getUserEntitlements = async (userId) => {
   }
 
   const effectiveTier = sub.status === 'ACTIVE' ? sub.tier : 'FREE';
-  const tierInfo = getTierEntitlements(effectiveTier);
+  const tierInfo = await getTierEntitlementsAsync(effectiveTier);
 
   return {
     tier: effectiveTier,

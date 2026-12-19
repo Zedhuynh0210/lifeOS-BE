@@ -18,6 +18,7 @@ test('All Mongoose models load cleanly', () => {
     'NoteFolder',
     'Notification',
     'PaymentTransaction',
+    'Plan',
     'Subscription',
     'Task',
     'User',
@@ -173,6 +174,9 @@ test('Express app serves /health and protects /tasks with auth middleware', asyn
 
     const subRes = await fetch(`${baseUrl}/payments/my-subscription`);
     assert.equal(subRes.status, 401);
+
+    const adminPlansRes = await fetch(`${baseUrl}/payments/admin/plans`);
+    assert.equal(adminPlansRes.status, 401);
 
     const webhookPingRes = await fetch(`${baseUrl}/payments/webhook`, {
       method: 'POST',
