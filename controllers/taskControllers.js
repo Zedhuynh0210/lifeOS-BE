@@ -429,6 +429,18 @@ exports.getTasks = async (req, res) => {
       filter.tags = { $in: tagsArray };
     }
 
+    // Filter by task source: all | personal | meeting, or specific meetingId
+    if (req.query.meetingId) {
+      filter.meetingId = req.query.meetingId;
+    } else if (req.query.source) {
+      const source = String(req.query.source).toLowerCase();
+      if (source === 'personal') {
+        filter.meetingId = null;
+      } else if (source === 'meeting') {
+        filter.meetingId = { $ne: null };
+      }
+    }
+
     // Filter by deadline: noDeadline, specific date (YYYY-MM-DD), or startDate/endDate range
     if (req.query.noDeadline === 'true') {
       filter.deadline = null;
@@ -495,7 +507,9 @@ exports.getTasks = async (req, res) => {
     const tasks = await Task.find(filter)
       .sort(sortOption)
       .skip(skip)
-      .limit(limit);
+      .limit(limit)
+      .populate('meetingId', '_id title status')
+      .populate('assignedBy', '_id name avatar');
 
     const responseData = {
       success: true,
@@ -532,7 +546,9 @@ exports.getTaskById = async (req, res) => {
       return res.status(200).json(cached);
     }
 
-    const task = await Task.findOne({ _id: id, userId, status: { $ne: 'PURGED' } });
+    const task = await Task.findOne({ _id: id, userId, status: { $ne: 'PURGED' } })
+      .populate('meetingId', '_id title status')
+      .populate('assignedBy', '_id name avatar');
 
     if (!task) {
       return res.status(404).json({

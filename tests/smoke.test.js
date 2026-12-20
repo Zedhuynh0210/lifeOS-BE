@@ -13,6 +13,7 @@ test('All Mongoose models load cleanly', () => {
     'Friendship',
     'Habit',
     'HabitLog',
+    'Meeting',
     'Message',
     'Note',
     'NoteFolder',
@@ -39,6 +40,7 @@ test('All controllers load cleanly without hard-delete handlers', () => {
     'expenseControllers',
     'friendControllers',
     'habitControllers',
+    'meetingControllers',
     'noteControllers',
     'noteFolderControllers',
     'notificationControllers',
@@ -177,6 +179,9 @@ test('Express app serves /health and protects /tasks with auth middleware', asyn
 
     const adminPlansRes = await fetch(`${baseUrl}/payments/admin/plans`);
     assert.equal(adminPlansRes.status, 401);
+
+    const meetingsRes = await fetch(`${baseUrl}/meetings`);
+    assert.equal(meetingsRes.status, 401);
 
     const webhookPingRes = await fetch(`${baseUrl}/payments/webhook`, {
       method: 'POST',
