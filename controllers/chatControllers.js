@@ -580,6 +580,19 @@ exports.removeGroupMember = async (req, res) => {
       message: clientMessage
     });
 
+    // Notify the kicked user realtime so FE removes the group from their sidebar immediately
+    if (!isSelf) {
+      emitToUser(targetUserId, 'chat:member:removed', {
+        conversationId: String(conversation._id),
+        groupName: conversation.name,
+        removedBy: {
+          _id: req.user._id,
+          name: req.user.name
+        },
+        message: `${req.user.name} removed you from the group "${conversation.name}".`
+      });
+    }
+
     return res.status(200).json({
       success: true,
       message: isSelf ? 'Left the group successfully.' : 'Member removed from group successfully.'
@@ -589,6 +602,88 @@ exports.removeGroupMember = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while removing group member.',
+      error: error.message
+    });
+  }
+};
+
+// DELETE /chat/conversations/:id (Admin / creator only — disband group chat)
+exports.disbandGroupConversation = async (req, res) => {
+  try {
+    const myId = req.user._id;
+    const { id } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid conversation ID.'
+      });
+    }
+
+    const conversation = await Conversation.findOne({
+      _id: id,
+      status: 'ACTIVE'
+    });
+
+    if (!conversation) {
+      return res.status(404).json({
+        success: false,
+        message: 'Conversation not found.'
+      });
+    }
+
+    if (conversation.type !== 'GROUP') {
+      return res.status(400).json({
+        success: false,
+        message: 'Only group conversations can be disbanded.'
+      });
+    }
+
+    if (String(conversation.adminId) !== String(myId)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only the group creator/admin can disband this group.'
+      });
+    }
+
+    const systemMsg = new Message({
+      conversationId: conversation._id,
+      senderId: myId,
+      messageType: 'SYSTEM',
+      content: `${req.user.name} disbanded the group.`
+    });
+    await systemMsg.save();
+
+    conversation.lastMessage = {
+      messageId: systemMsg._id,
+      senderId: myId,
+      content: systemMsg.content,
+      messageType: 'SYSTEM',
+      createdAt: systemMsg.createdAt
+    };
+    conversation.status = 'DELETED';
+    await conversation.save();
+
+    const allParticipantIds = conversation.participants.map((p) => String(p.userId));
+    emitToUsers(allParticipantIds, 'chat:conversation:disbanded', {
+      conversationId: String(conversation._id),
+      groupName: conversation.name,
+      disbandedBy: {
+        _id: req.user._id,
+        name: req.user.name
+      },
+      message: `${req.user.name} disbanded the group "${conversation.name}".`
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Group disbanded successfully.'
+    });
+  } catch (error) {
+    console.error('Disband group conversation error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while disbanding group.',
       error: error.message
     });
   }

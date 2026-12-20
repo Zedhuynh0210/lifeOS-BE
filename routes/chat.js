@@ -162,6 +162,34 @@ router.delete('/conversations/:id/members/:userId', authenticateToken, chatContr
 
 /**
  * @swagger
+ * /chat/conversations/{id}:
+ *   delete:
+ *     summary: Disband a group chat (group creator/admin only)
+ *     description: Soft-deletes the group conversation (record stays in MongoDB), records an English SYSTEM message, and emits `chat:conversation:disbanded` via Socket.IO to all members.
+ *     tags: [Chat]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Group Conversation MongoDB ID
+ *     responses:
+ *       200:
+ *         description: Group disbanded successfully
+ *       400:
+ *         description: Invalid ID or not a group conversation
+ *       403:
+ *         description: Only the group creator/admin can disband this group
+ *       404:
+ *         description: Conversation not found
+ */
+router.delete('/conversations/:id', authenticateToken, chatController.disbandGroupConversation);
+
+/**
+ * @swagger
  * /chat/conversations/{id}/messages:
  *   get:
  *     summary: Fetch message history for a conversation (cursor-based pagination)
