@@ -24,10 +24,29 @@ const getUserEntitlements = async (userId) => {
 
   // Auto-expire paid plan if endDate has passed
   if (sub.tier !== 'FREE' && sub.endDate && sub.endDate <= now) {
+    const previousTier = sub.tier;
+    const previousPlanCode = sub.planCode;
+    const expiredAt = sub.endDate;
+
     sub.status = 'EXPIRED';
     sub.tier = 'FREE';
     sub.planCode = 'FREE';
     await sub.save();
+
+    // Notify connected tabs/devices via Socket.IO (non-blocking)
+    try {
+      const { emitToUser } = require('../utils/socket');
+      emitToUser(userId, 'subscription:expired', {
+        event: 'EXPIRED',
+        previousTier,
+        previousPlanCode,
+        currentTier: 'FREE',
+        expiredAt,
+        message: `Gói ${previousTier} của bạn đã hết hạn. Tài khoản đã chuyển về gói FREE.`
+      });
+    } catch (_) {
+      // Ignore socket errors during REST middleware check
+    }
   }
 
   const effectiveTier = sub.status === 'ACTIVE' ? sub.tier : 'FREE';

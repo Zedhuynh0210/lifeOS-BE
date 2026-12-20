@@ -4,9 +4,10 @@ const Task = require('../models/Task');
 const Notification = require('../models/Notification');
 const Habit = require('../models/Habit');
 const HabitLog = require('../models/HabitLog');
+const Subscription = require('../models/Subscription');
 const { sendEmail } = require('./email');
 const { clearUserCache } = require('./cache');
-const { emitToUser, emitUnreadCount, emitNewNotification, emitTaskDeadlines } = require('./socket');
+const { emitToUser, emitUnreadCount, emitNewNotification, emitTaskDeadlines, checkAndEmitSubscriptionStatus } = require('./socket');
 
 // Core checking, notification creation, and email sending function
 const checkAndNotifyDeadlines = async () => {
@@ -339,6 +340,64 @@ const recalculateAllHabitStreaks = async () => {
   }
 };
 
+// Checks paid subscriptions expiring within 2 days or already expired, emits Socket.IO + DB notification + email
+const checkAndNotifySubscriptions = async () => {
+  try {
+    console.log('[Scheduler]: Starting automatic subscription expiry check...');
+    const now = new Date();
+    const twoDaysLater = new Date(now.getTime() + 2 * 24 * 60 * 60 * 1000);
+
+    const candidateSubs = await Subscription.find({
+      tier: { $in: ['PLUS', 'PRO'] },
+      status: 'ACTIVE',
+      endDate: { $ne: null, $lte: twoDaysLater }
+    });
+
+    console.log(`[Scheduler]: Found ${candidateSubs.length} paid subscription(s) expiring within 2 days or expired.`);
+
+    for (const sub of candidateSubs) {
+      try {
+        const result = await checkAndEmitSubscriptionStatus(sub.userId);
+        if (!result) continue;
+
+        const user = await User.findById(sub.userId).select('name email');
+        if (!user || !user.email) continue;
+
+        const isExpired = result.event === 'EXPIRED';
+        const subject = isExpired
+          ? `[LifeOS] Gói ${result.previousTier} của bạn đã hết hạn`
+          : `[LifeOS] Nhắc nhở: Gói ${result.tier} sắp hết hạn (còn ${result.daysRemaining} ngày)`;
+
+        const htmlContent = `
+          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;">
+            <h2 style="color: ${isExpired ? '#d32f2f' : '#f57c00'}; text-align: center;">
+              ${isExpired ? 'Gói dịch vụ đã hết hạn' : 'Gói dịch vụ sắp hết hạn'} - LifeOS
+            </h2>
+            <p style="font-size: 16px; color: #555;">Xin chào ${user.name || 'bạn'},</p>
+            <p style="font-size: 15px; color: #333; line-height: 1.6;">${result.message}</p>
+            <p style="font-size: 14px; color: #777; text-align: center; margin-top: 24px; border-top: 1px solid #eee; padding-top: 15px;">
+              Đăng nhập vào LifeOS để gia hạn gói dịch vụ bất cứ lúc nào!
+            </p>
+          </div>
+        `;
+
+        try {
+          await sendEmail({ to: user.email, subject, html: htmlContent });
+          console.log(`[Scheduler]: Sent subscription ${result.event} email to ${user.email}.`);
+        } catch (sendErr) {
+          console.error(`[Scheduler]: Failed to send subscription email to ${user.email}:`, sendErr);
+        }
+      } catch (subErr) {
+        console.error(`[Scheduler]: Error processing subscription ${sub._id}:`, subErr);
+      }
+    }
+
+    console.log('[Scheduler]: Subscription expiry check completed.');
+  } catch (err) {
+    console.error('[Scheduler]: Error in subscription expiry check job:', err);
+  }
+};
+
 // Schedule job to run in Vietnam Time
 const startScheduler = () => {
   // 1. Deadline checker: daily at 8:00 AM
@@ -361,11 +420,19 @@ const startScheduler = () => {
   }, {
     timezone: 'Asia/Ho_Chi_Minh'
   });
+
+  // 4. Subscription expiry checker (<= 2 days or expired): daily at 9:00 AM
+  cron.schedule('0 9 * * *', async () => {
+    await checkAndNotifySubscriptions();
+  }, {
+    timezone: 'Asia/Ho_Chi_Minh'
+  });
 };
 
 module.exports = {
   startScheduler,
   checkAndNotifyDeadlines,
   recalculateAllHabitStreaks,
-  checkAndNotifyUncompletedHabits
+  checkAndNotifyUncompletedHabits,
+  checkAndNotifySubscriptions
 };

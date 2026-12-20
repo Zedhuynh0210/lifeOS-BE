@@ -7,6 +7,7 @@ const Task = require('../models/Task');
 const Friendship = require('../models/Friendship');
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
+const Subscription = require('../models/Subscription');
 const { clearUserCache } = require('./cache');
 
 let io = null;
@@ -224,6 +225,125 @@ async function checkAndEmitTaskDeadlines(userId) {
 }
 
 /**
+ * Check a user's paid subscription status (expired or expiring within 2 days),
+ * create deduplicated DB notification, and emit realtime Socket.IO events.
+ */
+async function checkAndEmitSubscriptionStatus(userId) {
+  if (!userId) return null;
+  try {
+    const sub = await Subscription.findOne({ userId });
+    if (!sub || sub.tier === 'FREE' || sub.status !== 'ACTIVE' || !sub.endDate) {
+      return null;
+    }
+
+    const now = new Date();
+    const twoDaysMs = 2 * 24 * 60 * 60 * 1000;
+    const startOfToday = new Date(now);
+    startOfToday.setHours(0, 0, 0, 0);
+    const endOfToday = new Date(now);
+    endOfToday.setHours(23, 59, 59, 999);
+
+    // Case 1: Already expired -> downgrade to FREE & emit subscription:expired
+    if (sub.endDate <= now) {
+      const previousTier = sub.tier;
+      const previousPlanCode = sub.planCode;
+      const expiredAt = sub.endDate;
+
+      sub.status = 'EXPIRED';
+      sub.tier = 'FREE';
+      sub.planCode = 'FREE';
+      await sub.save();
+
+      const message = `Gói ${previousTier} của bạn đã hết hạn vào ngày ${new Date(expiredAt).toLocaleDateString('vi-VN')}. Tài khoản đã tự động chuyển về gói FREE.`;
+      const existing = await Notification.findOne({
+        userId,
+        type: 'PAYMENT',
+        'metadata.event': 'SUBSCRIPTION_EXPIRED',
+        'metadata.expiredAt': expiredAt
+      });
+
+      if (!existing) {
+        const notification = new Notification({
+          userId,
+          title: `Gói ${previousTier} đã hết hạn`,
+          message,
+          type: 'PAYMENT',
+          metadata: {
+            event: 'SUBSCRIPTION_EXPIRED',
+            previousTier,
+            previousPlanCode,
+            expiredAt
+          }
+        });
+        await notification.save();
+        await clearUserCache('notifications', userId);
+        await emitNewNotification(userId, notification);
+      }
+
+      const payload = {
+        event: 'EXPIRED',
+        previousTier,
+        previousPlanCode,
+        currentTier: 'FREE',
+        expiredAt,
+        message
+      };
+      emitToUser(userId, 'subscription:expired', payload);
+      return payload;
+    }
+
+    // Case 2: Expiring within 2 days -> emit subscription:expiring_soon
+    const remainingMs = sub.endDate.getTime() - now.getTime();
+    if (remainingMs <= twoDaysMs) {
+      const daysRemaining = Math.max(1, Math.ceil(remainingMs / (24 * 60 * 60 * 1000)));
+      const message = `Gói ${sub.tier} của bạn sẽ hết hạn sau ${daysRemaining} ngày (${new Date(sub.endDate).toLocaleDateString('vi-VN')}). Hãy gia hạn để không bị gián đoạn tính năng!`;
+
+      const existingToday = await Notification.findOne({
+        userId,
+        type: 'PAYMENT',
+        'metadata.event': 'SUBSCRIPTION_EXPIRING_SOON',
+        createdAt: { $gte: startOfToday, $lte: endOfToday }
+      });
+
+      if (!existingToday) {
+        const notification = new Notification({
+          userId,
+          title: `Gói ${sub.tier} sắp hết hạn`,
+          message,
+          type: 'PAYMENT',
+          metadata: {
+            event: 'SUBSCRIPTION_EXPIRING_SOON',
+            tier: sub.tier,
+            planCode: sub.planCode,
+            endDate: sub.endDate,
+            daysRemaining
+          }
+        });
+        await notification.save();
+        await clearUserCache('notifications', userId);
+        await emitNewNotification(userId, notification);
+      }
+
+      const payload = {
+        event: 'EXPIRING_SOON',
+        tier: sub.tier,
+        planCode: sub.planCode,
+        endDate: sub.endDate,
+        daysRemaining,
+        message
+      };
+      emitToUser(userId, 'subscription:expiring_soon', payload);
+      return payload;
+    }
+
+    return null;
+  } catch (err) {
+    console.error('[Socket]: Failed to check subscription status:', err.message);
+    return null;
+  }
+}
+
+/**
  * Check task deadlines for a connected user over Socket.IO.
  */
 async function handleSocketCheckDeadlines(socket) {
@@ -292,8 +412,9 @@ function initSocket(httpServer, corsOptions = {}) {
 
     console.log(`[Socket]: User ${userIdStr} connected (${socket.id})`);
 
-    // Push initial unread count right after connection
+    // Push initial unread count and check subscription expiry (<= 2 days or expired) right after connection
     emitUnreadCount(userIdStr);
+    checkAndEmitSubscriptionStatus(userIdStr);
 
     // Allow client to trigger deadline check over socket
     socket.on('tasks:check-deadlines', () => {
@@ -495,5 +616,6 @@ module.exports = {
   emitUnreadCount,
   emitNotificationUpdated,
   emitTaskDeadlines,
-  checkAndEmitTaskDeadlines
+  checkAndEmitTaskDeadlines,
+  checkAndEmitSubscriptionStatus
 };
