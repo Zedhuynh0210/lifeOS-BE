@@ -272,7 +272,7 @@ exports.createGroupConversation = async (req, res) => {
       _id: { $in: uniqueOtherIds },
       isVerified: true,
       status: { $ne: 'DELETED' }
-    }).select('_id');
+    }).select('_id name');
 
     if (validUsers.length !== uniqueOtherIds.length) {
       return res.status(404).json({
@@ -300,21 +300,30 @@ exports.createGroupConversation = async (req, res) => {
     });
     await conversation.save();
 
-    // Initial system message
-    const systemMsg = new Message({
+    // Initial English system messages
+    const createdSystemMsg = new Message({
       conversationId: conversation._id,
       senderId: myId,
       messageType: 'SYSTEM',
-      content: `${req.user.name} đã tạo nhóm chat "${conversation.name}".`
+      content: `${req.user.name} created the group "${conversation.name}".`
     });
-    await systemMsg.save();
+    await createdSystemMsg.save();
+
+    const addedNames = validUsers.map((u) => u.name).join(', ');
+    const joinedSystemMsg = new Message({
+      conversationId: conversation._id,
+      senderId: myId,
+      messageType: 'SYSTEM',
+      content: `${req.user.name} added ${addedNames} to the group.`
+    });
+    await joinedSystemMsg.save();
 
     conversation.lastMessage = {
-      messageId: systemMsg._id,
+      messageId: joinedSystemMsg._id,
       senderId: myId,
-      content: systemMsg.content,
+      content: joinedSystemMsg.content,
       messageType: 'SYSTEM',
-      createdAt: systemMsg.createdAt
+      createdAt: joinedSystemMsg.createdAt
     };
     await conversation.save();
 
@@ -335,6 +344,251 @@ exports.createGroupConversation = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while creating group conversation.',
+      error: error.message
+    });
+  }
+};
+
+// POST /chat/conversations/:id/members (Add new members to an existing group chat)
+exports.addGroupMembers = async (req, res) => {
+  try {
+    const myId = req.user._id;
+    const { id } = req.params;
+    const { participantIds } = req.body;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid conversation ID.'
+      });
+    }
+
+    if (!Array.isArray(participantIds) || participantIds.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'participantIds array is required.'
+      });
+    }
+
+    const conversation = await Conversation.findOne({
+      _id: id,
+      type: 'GROUP',
+      status: 'ACTIVE',
+      'participants.userId': myId
+    });
+
+    if (!conversation) {
+      return res.status(404).json({
+        success: false,
+        message: 'Group conversation not found or access denied.'
+      });
+    }
+
+    const existingIdSet = new Set(conversation.participants.map((p) => String(p.userId)));
+    const newMemberIds = [...new Set(participantIds.map(String))].filter(
+      (uid) => mongoose.Types.ObjectId.isValid(uid) && !existingIdSet.has(uid)
+    );
+
+    if (newMemberIds.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'All specified users are already in the group or invalid.'
+      });
+    }
+
+    const validNewUsers = await User.find({
+      _id: { $in: newMemberIds },
+      isVerified: true,
+      status: { $ne: 'DELETED' }
+    }).select('_id name');
+
+    if (validNewUsers.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'No valid active users found to add.'
+      });
+    }
+
+    const now = new Date();
+    validNewUsers.forEach((u) => {
+      conversation.participants.push({
+        userId: u._id,
+        role: 'MEMBER',
+        joinedAt: now,
+        lastReadAt: now
+      });
+    });
+
+    const addedNames = validNewUsers.map((u) => u.name).join(', ');
+    const systemMsg = new Message({
+      conversationId: conversation._id,
+      senderId: myId,
+      messageType: 'SYSTEM',
+      content: `${req.user.name} added ${addedNames} to the group.`
+    });
+    await systemMsg.save();
+
+    conversation.lastMessage = {
+      messageId: systemMsg._id,
+      senderId: myId,
+      content: systemMsg.content,
+      messageType: 'SYSTEM',
+      createdAt: systemMsg.createdAt
+    };
+    await conversation.save();
+
+    const populatedConv = await Conversation.findById(conversation._id)
+      .populate('participants.userId', '_id name email avatar')
+      .populate('lastMessage.senderId', '_id name avatar');
+
+    const populatedMsg = await Message.findById(systemMsg._id)
+      .populate('senderId', '_id name email avatar');
+    const clientMessage = formatMessageForClient(populatedMsg);
+
+    const formattedConv = formatConversationForUser(populatedConv, myId, 0);
+    const allParticipantIds = conversation.participants.map((p) => String(p.userId));
+    const addedUserIds = validNewUsers.map((u) => String(u._id));
+
+    emitToConversation(conversation._id, 'chat:message:new', clientMessage);
+    emitToUsers(addedUserIds, 'chat:conversation:new', formattedConv);
+    emitToUsers(allParticipantIds, 'chat:conversation:updated', {
+      conversationId: conversation._id,
+      lastMessage: conversation.lastMessage,
+      updatedAt: conversation.updatedAt,
+      message: clientMessage
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Members added to group successfully.',
+      data: formattedConv
+    });
+  } catch (error) {
+    console.error('Add group members error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while adding members to group.',
+      error: error.message
+    });
+  }
+};
+
+// DELETE /chat/conversations/:id/members/:userId (Leave group or admin removes a member)
+exports.removeGroupMember = async (req, res) => {
+  try {
+    const myId = req.user._id;
+    const { id, userId: targetUserId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id) || !mongoose.Types.ObjectId.isValid(targetUserId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid conversation ID or user ID.'
+      });
+    }
+
+    const conversation = await Conversation.findOne({
+      _id: id,
+      type: 'GROUP',
+      status: 'ACTIVE',
+      'participants.userId': myId
+    }).populate('participants.userId', '_id name email avatar');
+
+    if (!conversation) {
+      return res.status(404).json({
+        success: false,
+        message: 'Group conversation not found or access denied.'
+      });
+    }
+
+    const isSelf = String(myId) === String(targetUserId);
+    const isAdmin = String(conversation.adminId) === String(myId);
+
+    if (!isSelf && !isAdmin) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only the group admin can remove other members.'
+      });
+    }
+
+    const targetParticipant = conversation.participants.find(
+      (p) => String(p.userId?._id || p.userId) === String(targetUserId)
+    );
+    if (!targetParticipant) {
+      return res.status(404).json({
+        success: false,
+        message: 'Target user is not a member of this group.'
+      });
+    }
+
+    const targetName = targetParticipant.userId?.name || 'A member';
+    const remaining = conversation.participants.filter(
+      (p) => String(p.userId?._id || p.userId) !== String(targetUserId)
+    );
+
+    if (remaining.length < 2) {
+      // Keep conversation record in DB, mark as DELETED if fewer than 2 members remain
+      conversation.status = 'DELETED';
+      await conversation.save();
+      return res.status(200).json({
+        success: true,
+        message: 'Member removed and group closed because fewer than 2 members remained.'
+      });
+    }
+
+    conversation.participants = remaining.map((p) => ({
+      userId: p.userId?._id || p.userId,
+      role: p.role,
+      joinedAt: p.joinedAt,
+      lastReadAt: p.lastReadAt
+    }));
+
+    // Promote next member if admin left
+    if (String(conversation.adminId) === String(targetUserId)) {
+      conversation.adminId = conversation.participants[0].userId;
+      conversation.participants[0].role = 'ADMIN';
+    }
+
+    const systemMsg = new Message({
+      conversationId: conversation._id,
+      senderId: myId,
+      messageType: 'SYSTEM',
+      content: isSelf
+        ? `${targetName} left the group.`
+        : `${req.user.name} removed ${targetName} from the group.`
+    });
+    await systemMsg.save();
+
+    conversation.lastMessage = {
+      messageId: systemMsg._id,
+      senderId: myId,
+      content: systemMsg.content,
+      messageType: 'SYSTEM',
+      createdAt: systemMsg.createdAt
+    };
+    await conversation.save();
+
+    const populatedMsg = await Message.findById(systemMsg._id)
+      .populate('senderId', '_id name email avatar');
+    const clientMessage = formatMessageForClient(populatedMsg);
+
+    const remainingUserIds = conversation.participants.map((p) => String(p.userId));
+    emitToConversation(conversation._id, 'chat:message:new', clientMessage);
+    emitToUsers(remainingUserIds, 'chat:conversation:updated', {
+      conversationId: conversation._id,
+      lastMessage: conversation.lastMessage,
+      updatedAt: conversation.updatedAt,
+      message: clientMessage
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: isSelf ? 'Left the group successfully.' : 'Member removed from group successfully.'
+    });
+  } catch (error) {
+    console.error('Remove group member error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while removing group member.',
       error: error.message
     });
   }

@@ -94,6 +94,74 @@ router.post('/conversations/group', authenticateToken, chatController.createGrou
 
 /**
  * @swagger
+ * /chat/conversations/{id}/members:
+ *   post:
+ *     summary: Add new members to an existing group chat (creates English SYSTEM join message)
+ *     tags: [Chat]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Group Conversation MongoDB ID
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - participantIds
+ *             properties:
+ *               participantIds:
+ *                 type: array
+ *                 items:
+ *                   type: string
+ *                 description: Array of user IDs to add to the group
+ *     responses:
+ *       200:
+ *         description: Members added successfully
+ *       400:
+ *         description: Invalid IDs or all users already in group
+ *       404:
+ *         description: Group conversation not found
+ */
+router.post('/conversations/:id/members', authenticateToken, chatController.addGroupMembers);
+
+/**
+ * @swagger
+ * /chat/conversations/{id}/members/{userId}:
+ *   delete:
+ *     summary: Leave a group chat or remove a member (admin only)
+ *     tags: [Chat]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *       - in: path
+ *         name: userId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Member left or removed successfully
+ *       403:
+ *         description: Only group admin can remove other members
+ *       404:
+ *         description: Group or member not found
+ */
+router.delete('/conversations/:id/members/:userId', authenticateToken, chatController.removeGroupMember);
+
+/**
+ * @swagger
  * /chat/conversations/{id}/messages:
  *   get:
  *     summary: Fetch message history for a conversation (cursor-based pagination)
