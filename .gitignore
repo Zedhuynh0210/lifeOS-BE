@@ -20,3 +20,10 @@ Thumbs.db
 # Local uploads folder (if any local fallback files are uploaded)
 uploads/
 public/uploads/
+
+# Python AI Service local env, venv, cache & trained binary artifacts
+ai-service/.venv/
+ai-service/.env
+ai-service/**/__pycache__/
+ai-service/artifacts/
+*.pyc

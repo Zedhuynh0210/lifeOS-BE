@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const taskController = require('../controllers/taskControllers');
 const { authenticateToken } = require('../middleware/auth');
+const { requirePlanFeature } = require('../middleware/subscription');
 
 /**
  * @swagger
@@ -936,5 +937,53 @@ router.put('/:id/subtasks/:subtaskId', authenticateToken, taskController.updateS
  *         description: Server error
  */
 router.delete('/:id/subtasks/:subtaskId', authenticateToken, taskController.deleteSubtask);
+
+/**
+ * @swagger
+ * /tasks/{id}/analyze:
+ *   post:
+ *     summary: "[PRO] Analyze a personal or assigned task with Python AI Service"
+ *     description: Available to any user with an active PRO plan (`canUseAiTaskAnalysis`). Generates summary, detailedDescription, suggestedPriority, estimatedHours, subtasks checklist, and risksAndTips. If the task belongs to a meeting, also syncs updates realtime to meeting participants.
+ *     tags: [Tasks]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: The MongoDB ID of the task
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               applyToTask:
+ *                 type: boolean
+ *                 default: true
+ *               replaceSubtasks:
+ *                 type: boolean
+ *                 default: true
+ *               language:
+ *                 type: string
+ *                 enum: [vi, en]
+ *                 default: vi
+ *     responses:
+ *       200:
+ *         description: Task analyzed successfully
+ *       403:
+ *         description: PRO plan required (UPGRADE_REQUIRED)
+ *       404:
+ *         description: Task not found
+ */
+router.post(
+  '/:id/analyze',
+  authenticateToken,
+  requirePlanFeature('canUseAiTaskAnalysis', 'PRO'),
+  taskController.analyzeTask
+);
 
 module.exports = router;

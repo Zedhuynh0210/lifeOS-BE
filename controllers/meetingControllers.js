@@ -8,6 +8,8 @@ const User = require('../models/User');
 const Notification = require('../models/Notification');
 const { clearUserCache } = require('../utils/cache');
 const { createLiveKitToken, isLiveKitConfigured } = require('../utils/livekit');
+const { analyzeMeetingTaskWithAI } = require('../utils/aiService');
+const { getUserEntitlements } = require('../middleware/subscription');
 const {
   emitToUser,
   emitToUsers,
@@ -1163,7 +1165,9 @@ exports.createMeetingTask = async (req, res) => {
       priority,
       deadline,
       tags,
-      subtasks
+      subtasks,
+      autoAnalyze = false,
+      language = 'vi'
     } = req.body;
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
@@ -1258,6 +1262,41 @@ exports.createMeetingTask = async (req, res) => {
       status: 'TODO'
     });
     await task.save();
+
+    // Optional: auto-run AI Task Analysis on creation when Host has PRO plan & autoAnalyze=true
+    if (autoAnalyze === true) {
+      const entitlements = await getUserEntitlements(myId);
+      if (entitlements.features.canUseAiTaskAnalysis) {
+        const assigneeDoc = await User.findById(assigneeId).select('name');
+        const analysis = await analyzeMeetingTaskWithAI({
+          meetingTitle: meeting.title,
+          meetingAgenda: meeting.agenda || '',
+          taskTitle: task.title,
+          rawRequirement: task.rawRequirement || task.description || '',
+          assigneeName: assigneeDoc?.name || '',
+          deadline: task.deadline ? task.deadline.toISOString() : null,
+          language
+        });
+
+        task.aiAnalysis = {
+          summary: analysis.summary,
+          detailedDescription: analysis.detailedDescription,
+          suggestedPriority: analysis.suggestedPriority,
+          estimatedHours: analysis.estimatedHours,
+          risksAndTips: analysis.risksAndTips,
+          analyzedAt: new Date(),
+          model: analysis.model
+        };
+        if (analysis.detailedDescription) {
+          task.description = analysis.detailedDescription;
+        }
+        task.priority = analysis.suggestedPriority;
+        if (analysis.subtasks.length > 0 && task.subtasks.length === 0) {
+          task.subtasks = analysis.subtasks.map((s) => ({ title: s.title, isCompleted: false }));
+        }
+        await task.save();
+      }
+    }
 
     // Clear assignee's task & calendar cache
     await clearUserCache('tasks', assigneeId);
@@ -1569,6 +1608,221 @@ exports.deleteMeetingTask = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while deleting meeting task.',
+      error: error.message
+    });
+  }
+};
+
+// ======================== FLOW 3.4: AI TASK ANALYSIS (PYTHON AI-SERVICE / HYBRID) ========================
+
+const runAiAnalysisOnTask = async ({ meeting, task, applyToTask = true, replaceSubtasks = true, language = 'vi' }) => {
+  const assigneeDoc = await User.findById(task.userId).select('name');
+  const analysis = await analyzeMeetingTaskWithAI({
+    meetingTitle: meeting.title,
+    meetingAgenda: meeting.agenda || '',
+    taskTitle: task.title,
+    rawRequirement: task.rawRequirement || task.description || '',
+    assigneeName: assigneeDoc?.name || '',
+    deadline: task.deadline ? task.deadline.toISOString() : null,
+    language
+  });
+
+  task.aiAnalysis = {
+    summary: analysis.summary,
+    detailedDescription: analysis.detailedDescription,
+    suggestedPriority: analysis.suggestedPriority,
+    estimatedHours: analysis.estimatedHours,
+    risksAndTips: analysis.risksAndTips,
+    analyzedAt: new Date(),
+    model: analysis.model
+  };
+
+  if (applyToTask) {
+    if (analysis.detailedDescription) {
+      task.description = analysis.detailedDescription;
+    }
+    if (analysis.suggestedPriority) {
+      task.priority = analysis.suggestedPriority;
+    }
+    if (analysis.subtasks.length > 0) {
+      const generatedSubtasks = analysis.subtasks.map((s) => ({
+        title: s.title,
+        isCompleted: false
+      }));
+      task.subtasks = replaceSubtasks
+        ? generatedSubtasks
+        : [...(task.subtasks || []), ...generatedSubtasks];
+    }
+  }
+
+  await task.save();
+  await clearUserCache('tasks', task.userId);
+  return task;
+};
+
+// POST /meetings/:id/tasks/:taskId/analyze (Any PRO user who is Host OR the task's assignee)
+exports.analyzeMeetingTask = async (req, res) => {
+  try {
+    const myId = req.user._id;
+    const { id, taskId } = req.params;
+    const applyToTask = req.body?.applyToTask !== false;
+    const replaceSubtasks = req.body?.replaceSubtasks !== false;
+    const language = req.body?.language || 'vi';
+
+    if (!mongoose.Types.ObjectId.isValid(id) || !mongoose.Types.ObjectId.isValid(taskId)) {
+      return res.status(400).json({ success: false, message: 'Invalid meeting ID or task ID.' });
+    }
+
+    const meeting = await Meeting.findById(id);
+    if (!meeting) {
+      return res.status(404).json({ success: false, message: 'Meeting not found.' });
+    }
+
+    const isHost = String(meeting.hostId) === String(myId);
+    const isParticipant = meeting.participants.some((p) => String(p.userId) === String(myId));
+    if (!isHost && !isParticipant) {
+      return res.status(403).json({
+        success: false,
+        message: 'You are not a participant of this meeting.'
+      });
+    }
+
+    const task = await Task.findOne({
+      _id: taskId,
+      meetingId: id,
+      status: { $nin: ['DELETED', 'PURGED'] }
+    });
+    if (!task) {
+      return res.status(404).json({ success: false, message: 'Meeting task not found.' });
+    }
+
+    const isAssignee = String(task.userId) === String(myId);
+    if (!isHost && !isAssignee) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only the meeting host or the task assignee (with PRO plan) can run AI analysis on this task.'
+      });
+    }
+
+    await runAiAnalysisOnTask({ meeting, task, applyToTask, replaceSubtasks, language });
+
+    const populatedTask = await Task.findById(task._id)
+      .populate('userId', '_id name email avatar')
+      .populate('assignedBy', '_id name avatar')
+      .populate('meetingId', '_id title status');
+
+    const allParticipantIds = meeting.participants.map((p) => String(p.userId));
+    emitToUsers(allParticipantIds, 'meeting:task_analyzed', {
+      meetingId: String(meeting._id),
+      task: populatedTask
+    });
+    emitToUsers(allParticipantIds, 'meeting:task_updated', {
+      meetingId: String(meeting._id),
+      task: populatedTask
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Task analyzed by AI successfully.',
+      data: populatedTask
+    });
+  } catch (error) {
+    console.error('Analyze meeting task error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while analyzing meeting task.',
+      error: error.message
+    });
+  }
+};
+
+// POST /meetings/:id/tasks/analyze-all (PRO Host analyzes all meeting tasks; PRO member analyzes their own tasks in this meeting)
+exports.analyzeAllMeetingTasks = async (req, res) => {
+  try {
+    const myId = req.user._id;
+    const { id } = req.params;
+    const applyToTask = req.body?.applyToTask !== false;
+    const replaceSubtasks = req.body?.replaceSubtasks !== false;
+    const forceReanalyze = req.body?.forceReanalyze === true;
+    const language = req.body?.language || 'vi';
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid meeting ID.' });
+    }
+
+    const meeting = await Meeting.findById(id);
+    if (!meeting) {
+      return res.status(404).json({ success: false, message: 'Meeting not found.' });
+    }
+
+    const isHost = String(meeting.hostId) === String(myId);
+    const isParticipant = meeting.participants.some((p) => String(p.userId) === String(myId));
+    if (!isHost && !isParticipant) {
+      return res.status(403).json({
+        success: false,
+        message: 'You are not a participant of this meeting.'
+      });
+    }
+
+    const filter = {
+      meetingId: id,
+      status: { $nin: ['DELETED', 'PURGED'] }
+    };
+    if (!isHost) {
+      filter.userId = myId;
+    }
+    if (!forceReanalyze) {
+      filter.aiAnalysis = null;
+    }
+
+    const tasksToAnalyze = await Task.find(filter);
+    if (tasksToAnalyze.length === 0) {
+      return res.status(200).json({
+        success: true,
+        message: 'All meeting tasks have already been analyzed.',
+        data: {
+          analyzedCount: 0,
+          tasks: []
+        }
+      });
+    }
+
+    const analyzedIds = [];
+    for (const task of tasksToAnalyze) {
+      await runAiAnalysisOnTask({ meeting, task, applyToTask, replaceSubtasks, language });
+      analyzedIds.push(task._id);
+    }
+
+    const populatedTasks = await Task.find({ _id: { $in: analyzedIds } })
+      .populate('userId', '_id name email avatar')
+      .populate('assignedBy', '_id name avatar')
+      .populate('meetingId', '_id title status');
+
+    const allParticipantIds = meeting.participants.map((p) => String(p.userId));
+    populatedTasks.forEach((t) => {
+      emitToUsers(allParticipantIds, 'meeting:task_analyzed', {
+        meetingId: String(meeting._id),
+        task: t
+      });
+      emitToUsers(allParticipantIds, 'meeting:task_updated', {
+        meetingId: String(meeting._id),
+        task: t
+      });
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Analyzed ${populatedTasks.length} meeting task(s) with AI successfully.`,
+      data: {
+        analyzedCount: populatedTasks.length,
+        tasks: populatedTasks
+      }
+    });
+  } catch (error) {
+    console.error('Analyze all meeting tasks error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while analyzing meeting tasks.',
       error: error.message
     });
   }

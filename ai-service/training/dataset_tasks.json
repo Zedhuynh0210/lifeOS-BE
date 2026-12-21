@@ -1,0 +1,53 @@
+[
+  { "text": "Fix critical production login crash token expired 500 error", "priority": "HIGH", "hours": 3, "category": "BACKEND" },
+  { "text": "Sửa lỗi sập server production khi thanh toán PayOS webhook không xác thực", "priority": "HIGH", "hours": 4, "category": "BACKEND" },
+  { "text": "Xây dựng API đăng nhập refresh token bảo mật JWT rotation", "priority": "HIGH", "hours": 5, "category": "BACKEND" },
+  { "text": "Tích hợp cổng thanh toán PayOS VietQR và webhook tự động nâng cấp gói", "priority": "HIGH", "hours": 8, "category": "BACKEND" },
+  { "text": "Thiết kế database schema MongoDB cho phòng họp và phân quyền PRO", "priority": "HIGH", "hours": 4, "category": "BACKEND" },
+  { "text": "Tối ưu truy vấn MongoDB và gắn Redis cache cho dashboard tổng hợp", "priority": "MEDIUM", "hours": 5, "category": "BACKEND" },
+  { "text": "Viết API CRUD quản lý danh mục chi tiêu và thống kê so sánh tháng trước", "priority": "MEDIUM", "hours": 6, "category": "BACKEND" },
+  { "text": "Thêm API xóa mềm và khôi phục ghi chú theo thư mục", "priority": "LOW", "hours": 3, "category": "BACKEND" },
+  { "text": "Cập nhật tài liệu Swagger OpenAPI cho toàn bộ endpoint mới", "priority": "LOW", "hours": 2, "category": "BACKEND" },
+  { "text": "Viết cronjob nhắc nhở thói quen và gửi email cảnh báo hết hạn gói", "priority": "MEDIUM", "hours": 4, "category": "BACKEND" },
+  { "text": "Xây dựng Socket.IO chat realtime 1-1 và nhóm kèm typing indicator", "priority": "HIGH", "hours": 8, "category": "BACKEND" },
+  { "text": "Tích hợp LiveKit video call phòng họp nhóm và xử lý trạng thái bận", "priority": "HIGH", "hours": 6, "category": "BACKEND" },
+
+  { "text": "Xây dựng giao diện trang thanh toán bảng giá Free Plus Pro và hiển thị mã QR", "priority": "HIGH", "hours": 6, "category": "FRONTEND" },
+  { "text": "Gắn Axios interceptor tự động refresh token khi gặp lỗi 401 hết hạn", "priority": "HIGH", "hours": 4, "category": "FRONTEND" },
+  { "text": "Làm giao diện Kanban kéo thả task theo 4 cột TODO IN_PROGRESS IN_REVIEW DONE", "priority": "HIGH", "hours": 8, "category": "FRONTEND" },
+  { "text": "Tích hợp LiveKit VideoConference share screen và popup đổ chuông cuộc gọi", "priority": "HIGH", "hours": 8, "category": "FRONTEND" },
+  { "text": "Xây dựng khung chat box realtime có gửi nhiều ảnh file và panel file phương tiện", "priority": "MEDIUM", "hours": 7, "category": "FRONTEND" },
+  { "text": "Vẽ biểu đồ cột 7 ngày và biểu đồ tròn thống kê chi tiêu theo danh mục", "priority": "MEDIUM", "hours": 5, "category": "FRONTEND" },
+  { "text": "Làm lịch tổng Calendar hiển thị heatmap thói quen và task theo ngày", "priority": "MEDIUM", "hours": 6, "category": "FRONTEND" },
+  { "text": "Chỉnh lại responsive mobile cho sidebar và header navigation", "priority": "LOW", "hours": 3, "category": "FRONTEND" },
+  { "text": "Thêm dark mode và tinh chỉnh màu sắc badge trạng thái", "priority": "LOW", "hours": 2, "category": "FRONTEND" },
+  { "text": "Sửa lỗi hiển thị sai định dạng ngày giờ múi giờ Việt Nam trên bảng lịch sử", "priority": "MEDIUM", "hours": 2, "category": "FRONTEND" },
+
+  { "text": "Thiết kế wireframe Figma cho trang phòng họp nhóm và bảng giao việc AI", "priority": "MEDIUM", "hours": 5, "category": "DESIGN" },
+  { "text": "Thiết kế icon bộ biểu tượng danh mục thu chi và thói quen đồng bộ", "priority": "LOW", "hours": 3, "category": "DESIGN" },
+  { "text": "Cải thiện trải nghiệm UX luồng onboarding người dùng mới đăng ký OTP", "priority": "MEDIUM", "hours": 4, "category": "DESIGN" },
+  { "text": "Cập nhật banner thông báo nâng cấp gói PRO cho trang bảng giá", "priority": "LOW", "hours": 2, "category": "DESIGN" },
+
+  { "text": "Viết bộ kiểm thử tự động integration test cho luồng đăng ký đăng nhập thanh toán", "priority": "HIGH", "hours": 6, "category": "TESTING" },
+  { "text": "Kiểm thử toàn bộ API trên Swagger trước khi bàn giao cho Frontend", "priority": "MEDIUM", "hours": 3, "category": "TESTING" },
+  { "text": "Test tải và kiểm tra độ ổn định kết nối Socket.IO khi mất mạng kết nối lại", "priority": "HIGH", "hours": 5, "category": "TESTING" },
+  { "text": "Kiểm tra lại các case validate biên như trùng số điện thoại xóa thư mục còn note", "priority": "MEDIUM", "hours": 3, "category": "TESTING" },
+  { "text": "Rà soát lỗi chính tả và câu thông báo tiếng Anh trong chat nhóm", "priority": "LOW", "hours": 1, "category": "TESTING" },
+
+  { "text": "Thiết lập CI/CD GitHub Actions tự động kiểm tra syntax test và deploy Render", "priority": "HIGH", "hours": 4, "category": "DEVOPS" },
+  { "text": "Cấu hình CORS domain Vercel và biến môi trường bảo mật trên Render", "priority": "HIGH", "hours": 2, "category": "DEVOPS" },
+  { "text": "Cài đặt cron-job ping /health giữ server Render không bị ngủ đông", "priority": "MEDIUM", "hours": 1, "category": "DEVOPS" },
+  { "text": "Deploy Python FastAPI AI service lên Render và kết nối với Node.js backend", "priority": "HIGH", "hours": 4, "category": "DEVOPS" },
+
+  { "text": "Train mô hình machine learning dự đoán độ ưu tiên và ước lượng thời gian task", "priority": "HIGH", "hours": 6, "category": "AI" },
+  { "text": "Tích hợp nhận diện khuôn mặt camera điểm danh tự động trong phòng họp", "priority": "HIGH", "hours": 10, "category": "AI" },
+  { "text": "Cài đặt logic cảnh báo cho Host sau 10 phút thành viên vắng mặt khỏi khung hình", "priority": "HIGH", "hours": 6, "category": "AI" },
+  { "text": "Tinh chỉnh prompt Gemini API trả về JSON subtasks chi tiết cho từng thành viên", "priority": "MEDIUM", "hours": 3, "category": "AI" },
+  { "text": "Thu thập thêm dữ liệu mẫu tiếng Việt để tăng độ chính xác mô hình phân loại", "priority": "LOW", "hours": 4, "category": "AI" },
+
+  { "text": "Chuẩn bị slide báo cáo tiến độ sprint và demo sản phẩm cho khách hàng", "priority": "MEDIUM", "hours": 3, "category": "GENERAL" },
+  { "text": "Viết tài liệu hướng dẫn sử dụng hệ thống LifeOS cho người dùng cuối", "priority": "LOW", "hours": 4, "category": "GENERAL" },
+  { "text": "Tổng hợp biên bản cuộc họp và chốt danh sách đầu việc cần hoàn thành gấp", "priority": "HIGH", "hours": 2, "category": "GENERAL" },
+  { "text": "Lên kế hoạch phân công nhân sự cho tuần tới và rà soát tiến độ deadline", "priority": "MEDIUM", "hours": 2, "category": "GENERAL" },
+  { "text": "Cập nhật README dự án và hướng dẫn cài đặt môi trường local", "priority": "LOW", "hours": 1, "category": "GENERAL" }
+]

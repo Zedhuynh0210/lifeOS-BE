@@ -560,4 +560,104 @@ router.put('/:id/tasks/:taskId', authenticateToken, meetingController.updateMeet
  */
 router.delete('/:id/tasks/:taskId', authenticateToken, meetingController.deleteMeetingTask);
 
+/**
+ * @swagger
+ * /meetings/{id}/tasks/analyze-all:
+ *   post:
+ *     summary: "[PRO] Analyze unanalyzed tasks in a meeting using Python AI Service"
+ *     description: Calls Python `ai-service` (trained scikit-learn ML + Gemini Hybrid) to generate detailed descriptions, subtasks, priority, estimated hours, and tips. Host analyzes all tasks in the meeting; a PRO participant analyzes their own assigned tasks.
+ *     tags: [Meetings]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               applyToTask:
+ *                 type: boolean
+ *                 default: true
+ *               replaceSubtasks:
+ *                 type: boolean
+ *                 default: true
+ *               forceReanalyze:
+ *                 type: boolean
+ *                 default: false
+ *               language:
+ *                 type: string
+ *                 enum: [vi, en]
+ *                 default: vi
+ *     responses:
+ *       200:
+ *         description: Batch AI analysis completed
+ *       403:
+ *         description: PRO plan (canUseAiTaskAnalysis) and meeting membership required
+ */
+router.post(
+  '/:id/tasks/analyze-all',
+  authenticateToken,
+  requirePlanFeature('canUseAiTaskAnalysis', 'PRO'),
+  meetingController.analyzeAllMeetingTasks
+);
+
+/**
+ * @swagger
+ * /meetings/{id}/tasks/{taskId}/analyze:
+ *   post:
+ *     summary: "[PRO] Analyze a single meeting task in detail using Python AI Service"
+ *     description: Available to any PRO user who is either the meeting Host or the task's assignee. Generates summary, detailedDescription, suggestedPriority, estimatedHours, subtasks checklist, and risksAndTips. When applyToTask=true (default), automatically updates the assignee's Task card and emits realtime Socket.IO events.
+ *     tags: [Meetings]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *       - in: path
+ *         name: taskId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               applyToTask:
+ *                 type: boolean
+ *                 default: true
+ *               replaceSubtasks:
+ *                 type: boolean
+ *                 default: true
+ *               language:
+ *                 type: string
+ *                 enum: [vi, en]
+ *                 default: vi
+ *     responses:
+ *       200:
+ *         description: Task analyzed successfully
+ *       403:
+ *         description: PRO plan (canUseAiTaskAnalysis) and meeting membership required
+ *       404:
+ *         description: Meeting or task not found
+ */
+router.post(
+  '/:id/tasks/:taskId/analyze',
+  authenticateToken,
+  requirePlanFeature('canUseAiTaskAnalysis', 'PRO'),
+  meetingController.analyzeMeetingTask
+);
+
 module.exports = router;

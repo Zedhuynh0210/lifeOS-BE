@@ -1,7 +1,10 @@
+const mongoose = require('mongoose');
 const Task = require('../models/Task');
+const Meeting = require('../models/Meeting');
 const Notification = require('../models/Notification');
 const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
-const { emitToUser, emitUnreadCount, emitTaskDeadlines, checkAndEmitTaskDeadlines } = require('../utils/socket');
+const { emitToUser, emitToUsers, emitUnreadCount, emitTaskDeadlines, checkAndEmitTaskDeadlines } = require('../utils/socket');
+const { analyzeMeetingTaskWithAI } = require('../utils/aiService');
 
 const triggerRealtimeDeadlineSync = (userId) => {
   checkAndEmitTaskDeadlines(userId).catch((err) => {
@@ -1113,6 +1116,110 @@ exports.getTasksDashboard = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while fetching tasks dashboard.',
+      error: error.message
+    });
+  }
+};
+
+// POST /tasks/:id/analyze (Any PRO user — analyze their own personal or meeting task with AI)
+exports.analyzeTask = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const myId = req.user._id;
+    const applyToTask = req.body?.applyToTask !== false;
+    const replaceSubtasks = req.body?.replaceSubtasks !== false;
+    const language = req.body?.language || 'vi';
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid task ID.' });
+    }
+
+    const task = await Task.findOne({
+      _id: id,
+      userId: myId,
+      status: { $nin: ['DELETED', 'PURGED'] }
+    });
+
+    if (!task) {
+      return res.status(404).json({
+        success: false,
+        message: 'Task not found.'
+      });
+    }
+
+    let meetingDoc = null;
+    if (task.meetingId) {
+      meetingDoc = await Meeting.findById(task.meetingId).select('title agenda participants');
+    }
+
+    const analysis = await analyzeMeetingTaskWithAI({
+      meetingTitle: meetingDoc?.title || '',
+      meetingAgenda: meetingDoc?.agenda || '',
+      taskTitle: task.title,
+      rawRequirement: task.rawRequirement || task.description || '',
+      assigneeName: req.user.name || '',
+      deadline: task.deadline ? task.deadline.toISOString() : null,
+      language
+    });
+
+    task.aiAnalysis = {
+      summary: analysis.summary,
+      detailedDescription: analysis.detailedDescription,
+      suggestedPriority: analysis.suggestedPriority,
+      estimatedHours: analysis.estimatedHours,
+      risksAndTips: analysis.risksAndTips,
+      analyzedAt: new Date(),
+      model: analysis.model
+    };
+
+    if (applyToTask) {
+      if (analysis.detailedDescription) {
+        task.description = analysis.detailedDescription;
+      }
+      if (analysis.suggestedPriority) {
+        task.priority = analysis.suggestedPriority;
+      }
+      if (analysis.subtasks.length > 0) {
+        const generatedSubtasks = analysis.subtasks.map((s) => ({
+          title: s.title,
+          isCompleted: false
+        }));
+        task.subtasks = replaceSubtasks
+          ? generatedSubtasks
+          : [...(task.subtasks || []), ...generatedSubtasks];
+      }
+    }
+
+    await task.save();
+    await clearUserCache('tasks', myId);
+
+    const populatedTask = await Task.findById(task._id)
+      .populate('userId', '_id name email avatar')
+      .populate('assignedBy', '_id name avatar')
+      .populate('meetingId', '_id title status');
+
+    if (meetingDoc) {
+      const participantIds = (meetingDoc.participants || []).map((p) => String(p.userId));
+      emitToUsers(participantIds, 'meeting:task_analyzed', {
+        meetingId: String(meetingDoc._id),
+        task: populatedTask
+      });
+      emitToUsers(participantIds, 'meeting:task_updated', {
+        meetingId: String(meetingDoc._id),
+        task: populatedTask
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Task analyzed by AI successfully.',
+      data: populatedTask
+    });
+  } catch (error) {
+    console.error('Analyze task error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while analyzing task.',
       error: error.message
     });
   }
