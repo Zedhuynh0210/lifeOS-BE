@@ -398,6 +398,30 @@ const checkAndNotifySubscriptions = async () => {
   }
 };
 
+// Keep Python AI Service awake on Render Free Tier (ping every 10 minutes when remote URL is configured)
+const keepAiServiceAlive = async () => {
+  const baseUrl = (process.env.AI_SERVICE_URL || '').trim().replace(/\/+$/, '');
+  if (!baseUrl || !baseUrl.startsWith('https://')) {
+    return;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(`${baseUrl}/health`, {
+      method: 'GET',
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      console.warn(`[Scheduler]: AI service keep-alive returned HTTP ${res.status}`);
+    }
+  } catch (err) {
+    console.warn(`[Scheduler]: AI service keep-alive ping failed: ${err.message}`);
+  } finally {
+    clearTimeout(timeout);
+  }
+};
+
 // Schedule job to run in Vietnam Time
 const startScheduler = () => {
   // 1. Deadline checker: daily at 8:00 AM
@@ -427,6 +451,13 @@ const startScheduler = () => {
   }, {
     timezone: 'Asia/Ho_Chi_Minh'
   });
+
+  // 5. Python AI Service keep-alive ping: every 10 minutes (only for remote HTTPS AI_SERVICE_URL)
+  cron.schedule('*/10 * * * *', async () => {
+    await keepAiServiceAlive();
+  }, {
+    timezone: 'Asia/Ho_Chi_Minh'
+  });
 };
 
 module.exports = {
@@ -434,5 +465,6 @@ module.exports = {
   checkAndNotifyDeadlines,
   recalculateAllHabitStreaks,
   checkAndNotifyUncompletedHabits,
-  checkAndNotifySubscriptions
+  checkAndNotifySubscriptions,
+  keepAiServiceAlive
 };
