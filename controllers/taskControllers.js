@@ -441,7 +441,8 @@ exports.getTasks = async (req, res) => {
       }
     }
 
-    // Filter by deadline: noDeadline, specific date (YYYY-MM-DD), or startDate/endDate range
+    // Filter by date: defaults to createdAt (Vietnam timezone); pass ?dateField=deadline to filter by deadline instead
+    const targetDateField = req.query.dateField === 'deadline' ? 'deadline' : 'createdAt';
     if (req.query.noDeadline === 'true') {
       filter.deadline = null;
     } else if (req.query.date) {
@@ -453,9 +454,9 @@ exports.getTasks = async (req, res) => {
           message: 'Invalid date format. Use YYYY-MM-DD.'
         });
       }
-      filter.deadline = { $gte: startOfDay, $lte: endOfDay };
+      filter[targetDateField] = { $gte: startOfDay, $lte: endOfDay };
     } else if (req.query.startDate || req.query.endDate) {
-      filter.deadline = {};
+      filter[targetDateField] = {};
       if (req.query.startDate) {
         const start = parseVietnamDayStart(req.query.startDate);
         if (isNaN(start.getTime())) {
@@ -464,7 +465,7 @@ exports.getTasks = async (req, res) => {
             message: 'Invalid startDate format. Use YYYY-MM-DD.'
           });
         }
-        filter.deadline.$gte = start;
+        filter[targetDateField].$gte = start;
       }
       if (req.query.endDate) {
         const end = parseVietnamDayEnd(req.query.endDate);
@@ -474,7 +475,7 @@ exports.getTasks = async (req, res) => {
             message: 'Invalid endDate format. Use YYYY-MM-DD.'
           });
         }
-        filter.deadline.$lte = end;
+        filter[targetDateField].$lte = end;
       }
     }
 

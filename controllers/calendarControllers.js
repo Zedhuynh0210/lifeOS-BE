@@ -106,8 +106,8 @@ exports.getMonthlyCalendar = async (req, res) => {
       Task.find({
         userId,
         status: { $nin: ['DELETED', 'PURGED'] },
-        deadline: { $gte: startOfMonth, $lte: endOfMonth }
-      }).select('status deadline'),
+        createdAt: { $gte: startOfMonth, $lte: endOfMonth }
+      }).select('status deadline createdAt'),
       Task.countDocuments({
         userId,
         status: { $nin: ['DELETED', 'PURGED'] },
@@ -163,21 +163,22 @@ exports.getMonthlyCalendar = async (req, res) => {
       return days[dateKey];
     };
 
-    // Aggregate tasks by deadline date
+    // Aggregate tasks by creation date (createdAt)
     tasks.forEach((task) => {
-      const dateKey = formatVietnamDateKey(task.deadline);
+      if (!task.createdAt) return;
+      const dateKey = formatVietnamDateKey(task.createdAt);
       const entry = ensureDay(dateKey);
       entry.tasks.total++;
 
       if (task.status === 'TODO') {
         entry.tasks.todo++;
-        if (task.deadline < now) entry.tasks.overdue++;
+        if (task.deadline && task.deadline < now) entry.tasks.overdue++;
       } else if (task.status === 'IN_PROGRESS') {
         entry.tasks.inProgress++;
-        if (task.deadline < now) entry.tasks.overdue++;
+        if (task.deadline && task.deadline < now) entry.tasks.overdue++;
       } else if (task.status === 'IN_REVIEW') {
         entry.tasks.inReview++;
-        if (task.deadline < now) entry.tasks.overdue++;
+        if (task.deadline && task.deadline < now) entry.tasks.overdue++;
       } else if (task.status === 'DONE') {
         entry.tasks.done++;
       }
@@ -336,8 +337,11 @@ exports.getDayDetails = async (req, res) => {
       Task.find({
         userId,
         status: { $nin: ['DELETED', 'PURGED'] },
-        deadline: { $gte: startOfDay, $lte: endOfDay }
-      }).sort({ deadline: 1, createdAt: -1 }),
+        createdAt: { $gte: startOfDay, $lte: endOfDay }
+      })
+        .sort({ createdAt: -1 })
+        .populate('meetingId', '_id title status')
+        .populate('assignedBy', '_id name avatar'),
       Habit.find({
         userId,
         isActive: true,
