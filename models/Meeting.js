@@ -23,6 +23,22 @@ const meetingParticipantSchema = new mongoose.Schema({
   leftAt: {
     type: Date,
     default: null
+  },
+  isKicked: {
+    type: Boolean,
+    default: false
+  },
+  kickedAt: {
+    type: Date,
+    default: null
+  },
+  isHandRaised: {
+    type: Boolean,
+    default: false
+  },
+  handRaisedAt: {
+    type: Date,
+    default: null
   }
 }, { _id: false });
 
@@ -81,6 +97,30 @@ const meetingSchema = new mongoose.Schema({
     type: String,
     enum: ['SCHEDULED', 'ONGOING', 'ENDED', 'CANCELLED'],
     default: 'SCHEDULED'
+  },
+  // Phase 4: Host room controls & spotlight
+  controls: {
+    isLocked: {
+      type: Boolean,
+      default: false
+    },
+    allowMemberMic: {
+      type: Boolean,
+      default: true
+    },
+    allowMemberCamera: {
+      type: Boolean,
+      default: true
+    },
+    allowMemberScreenShare: {
+      type: Boolean,
+      default: true
+    },
+    pinnedUserId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null
+    }
   },
   // Reserved for Phase 5 AI Face Attendance & 10-minute absence alert
   attendanceSettings: {

@@ -660,4 +660,193 @@ router.post(
   meetingController.analyzeMeetingTask
 );
 
+/**
+ * @swagger
+ * /meetings/{id}/controls/mute:
+ *   post:
+ *     summary: "[Host] Mute microphone and/or camera of a participant or all members"
+ *     description: Calls LiveKit RoomService `MutePublishedTrack` on active tracks and broadcasts `meeting:control_action` via Socket.IO.
+ *     tags: [Meetings]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               targetUserId:
+ *                 type: string
+ *                 description: Required when muteAll is false
+ *               muteAll:
+ *                 type: boolean
+ *                 default: false
+ *               muteAudio:
+ *                 type: boolean
+ *                 default: true
+ *               muteVideo:
+ *                 type: boolean
+ *                 default: false
+ *     responses:
+ *       200:
+ *         description: Participant(s) muted successfully
+ *       403:
+ *         description: Only the host can mute participants
+ */
+router.post('/:id/controls/mute', authenticateToken, meetingController.muteParticipants);
+
+/**
+ * @swagger
+ * /meetings/{id}/controls/kick:
+ *   post:
+ *     summary: "[Host] Kick a participant from the meeting"
+ *     description: Disconnects the participant from LiveKit via `RemoveParticipant`, optionally blocks rejoining (`banFromRejoin=true`), and emits `meeting:participant_kicked`.
+ *     tags: [Meetings]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - targetUserId
+ *             properties:
+ *               targetUserId:
+ *                 type: string
+ *               banFromRejoin:
+ *                 type: boolean
+ *                 default: true
+ *               reason:
+ *                 type: string
+ *                 example: Violated meeting rules
+ *     responses:
+ *       200:
+ *         description: Participant kicked successfully
+ *       403:
+ *         description: Only the host can kick participants
+ */
+router.post('/:id/controls/kick', authenticateToken, meetingController.kickParticipant);
+
+/**
+ * @swagger
+ * /meetings/{id}/controls/settings:
+ *   patch:
+ *     summary: "[Host] Lock room or toggle member mic/camera/screen-share permissions"
+ *     description: Persists `meeting.controls`, syncs LiveKit participant permissions in realtime, and broadcasts `meeting:controls_updated`.
+ *     tags: [Meetings]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               isLocked:
+ *                 type: boolean
+ *               allowMemberMic:
+ *                 type: boolean
+ *               allowMemberCamera:
+ *                 type: boolean
+ *               allowMemberScreenShare:
+ *                 type: boolean
+ *     responses:
+ *       200:
+ *         description: Meeting controls updated successfully
+ *       403:
+ *         description: Only the host can update room controls
+ */
+router.patch('/:id/controls/settings', authenticateToken, meetingController.updateMeetingControls);
+
+/**
+ * @swagger
+ * /meetings/{id}/controls/pin:
+ *   post:
+ *     summary: "[Host] Spotlight/pin a participant for everyone (or pass null to unpin)"
+ *     description: Saves `controls.pinnedUserId` and broadcasts `meeting:spotlight_updated` via Socket.IO.
+ *     tags: [Meetings]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               targetUserId:
+ *                 type: string
+ *                 nullable: true
+ *                 description: User ID to pin as spotlight, or null to clear spotlight
+ *     responses:
+ *       200:
+ *         description: Spotlight updated successfully
+ *       403:
+ *         description: Only the host can pin a participant
+ */
+router.post('/:id/controls/pin', authenticateToken, meetingController.pinParticipant);
+
+/**
+ * @swagger
+ * /meetings/{id}/hand:
+ *   patch:
+ *     summary: Raise or lower hand in a meeting (Host can also lower a member's hand)
+ *     description: Updates participant `isHandRaised` and broadcasts `meeting:hand_updated` via Socket.IO.
+ *     tags: [Meetings]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               raised:
+ *                 type: boolean
+ *               targetUserId:
+ *                 type: string
+ *                 description: Optional (Host only) — lower another participant's hand
+ *     responses:
+ *       200:
+ *         description: Hand status updated successfully
+ *       403:
+ *         description: Access denied
+ */
+router.patch('/:id/hand', authenticateToken, meetingController.toggleRaiseHand);
+
 module.exports = router;

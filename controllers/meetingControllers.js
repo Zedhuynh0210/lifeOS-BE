@@ -7,7 +7,14 @@ const Message = require('../models/Message');
 const User = require('../models/User');
 const Notification = require('../models/Notification');
 const { clearUserCache } = require('../utils/cache');
-const { createLiveKitToken, isLiveKitConfigured } = require('../utils/livekit');
+const {
+  createLiveKitToken,
+  isLiveKitConfigured,
+  muteLiveKitParticipantTracks,
+  removeLiveKitParticipant,
+  buildAllowedPublishSources,
+  syncLiveKitMemberPermissions
+} = require('../utils/livekit');
 const { analyzeMeetingTaskWithAI } = require('../utils/aiService');
 const { getUserEntitlements } = require('../middleware/subscription');
 const {
@@ -69,6 +76,7 @@ const populateMeetingQuery = (query) =>
   query
     .populate('hostId', '_id name email avatar')
     .populate('participants.userId', '_id name email avatar')
+    .populate('controls.pinnedUserId', '_id name email avatar')
     .populate('conversationId', '_id type name avatar');
 
 const notifyInvitedMembers = async ({ meeting, hostUser, invitedUserIds }) => {
@@ -972,11 +980,33 @@ exports.joinMeeting = async (req, res) => {
       });
     }
 
+    const isHost = String(meeting.hostId) === String(myId);
+
+    if (!isHost && participant.isKicked) {
+      return res.status(403).json({
+        success: false,
+        code: 'PARTICIPANT_KICKED',
+        message: 'You were removed from this meeting by the host.'
+      });
+    }
+
+    if (!isHost && meeting.controls?.isLocked && !participant.joinedAt) {
+      return res.status(403).json({
+        success: false,
+        code: 'MEETING_LOCKED',
+        message: 'This meeting room is currently locked by the host.'
+      });
+    }
+
     const now = new Date();
     participant.inviteStatus = 'ACCEPTED';
     participant.joinedAt = participant.joinedAt || now;
     participant.leftAt = null;
     await meeting.save();
+
+    const controls = meeting.controls || {};
+    const memberPublishSources = isHost ? null : buildAllowedPublishSources(controls);
+    const canPublish = isHost ? true : memberPublishSources.length > 0;
 
     const livekit = await createLiveKitToken({
       roomName: meeting.livekitRoomName,
@@ -988,7 +1018,8 @@ exports.joinMeeting = async (req, res) => {
         meetingId: String(meeting._id),
         role: participant.role
       },
-      canPublish: true,
+      canPublish,
+      canPublishSources: memberPublishSources,
       canSubscribe: true,
       canPublishData: true
     });
@@ -1823,6 +1854,450 @@ exports.analyzeAllMeetingTasks = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while analyzing meeting tasks.',
+      error: error.message
+    });
+  }
+};
+
+// ======================== PHASE 4: HOST MEETING CONTROLS & RAISE HAND ========================
+
+// POST /meetings/:id/controls/mute (Host only — mute 1 participant or mute all members)
+exports.muteParticipants = async (req, res) => {
+  try {
+    const myId = req.user._id;
+    const { id } = req.params;
+    const { targetUserId, muteAll = false, muteAudio = true, muteVideo = false } = req.body || {};
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid meeting ID.' });
+    }
+
+    if (!muteAudio && !muteVideo) {
+      return res.status(400).json({
+        success: false,
+        message: 'At least one of muteAudio or muteVideo must be true.'
+      });
+    }
+
+    const meeting = await Meeting.findById(id);
+    if (!meeting) {
+      return res.status(404).json({ success: false, message: 'Meeting not found.' });
+    }
+
+    if (String(meeting.hostId) !== String(myId)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only the meeting host can mute participants.'
+      });
+    }
+
+    if (meeting.status !== 'ONGOING') {
+      return res.status(400).json({
+        success: false,
+        message: 'Meeting must be ongoing to control participant media.'
+      });
+    }
+
+    let targetIds = [];
+    if (muteAll) {
+      targetIds = meeting.participants
+        .map((p) => String(p.userId))
+        .filter((uid) => uid !== String(myId));
+    } else {
+      if (!targetUserId || !mongoose.Types.ObjectId.isValid(targetUserId)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please provide a valid targetUserId or set muteAll=true.'
+        });
+      }
+      if (String(targetUserId) === String(myId)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Host cannot remotely mute themselves through this endpoint.'
+        });
+      }
+      const targetParticipant = meeting.participants.find(
+        (p) => String(p.userId) === String(targetUserId)
+      );
+      if (!targetParticipant) {
+        return res.status(404).json({
+          success: false,
+          message: 'Target user is not a participant of this meeting.'
+        });
+      }
+      targetIds = [String(targetUserId)];
+    }
+
+    const livekitResult = await muteLiveKitParticipantTracks({
+      roomName: meeting.livekitRoomName,
+      identities: targetIds,
+      muteAudio: Boolean(muteAudio),
+      muteVideo: Boolean(muteVideo)
+    });
+
+    const payload = {
+      meetingId: String(meeting._id),
+      action: muteAll ? 'MUTE_ALL' : 'MUTE_PARTICIPANT',
+      muteAudio: Boolean(muteAudio),
+      muteVideo: Boolean(muteVideo),
+      targetUserIds: targetIds,
+      byHost: {
+        _id: req.user._id,
+        name: req.user.name
+      },
+      timestamp: new Date().toISOString()
+    };
+
+    const allParticipantIds = meeting.participants.map((p) => String(p.userId));
+    emitToUsers(allParticipantIds, 'meeting:control_action', payload);
+
+    return res.status(200).json({
+      success: true,
+      message: muteAll
+        ? 'Muted all participants successfully.'
+        : 'Muted target participant successfully.',
+      data: {
+        ...payload,
+        livekitMutedTracks: livekitResult.mutedTracks || 0
+      }
+    });
+  } catch (error) {
+    console.error('Mute participants error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while muting participants.',
+      error: error.message
+    });
+  }
+};
+
+// POST /meetings/:id/controls/kick (Host only — remove a participant from ongoing meeting)
+exports.kickParticipant = async (req, res) => {
+  try {
+    const myId = req.user._id;
+    const { id } = req.params;
+    const { targetUserId, banFromRejoin = true, reason = '' } = req.body || {};
+
+    if (!mongoose.Types.ObjectId.isValid(id) || !mongoose.Types.ObjectId.isValid(targetUserId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid meeting ID or targetUserId.'
+      });
+    }
+
+    const meeting = await Meeting.findById(id);
+    if (!meeting) {
+      return res.status(404).json({ success: false, message: 'Meeting not found.' });
+    }
+
+    if (String(meeting.hostId) !== String(myId)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only the meeting host can kick participants.'
+      });
+    }
+
+    if (String(targetUserId) === String(myId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Host cannot kick themselves from the meeting.'
+      });
+    }
+
+    const participant = meeting.participants.find(
+      (p) => String(p.userId) === String(targetUserId)
+    );
+    if (!participant) {
+      return res.status(404).json({
+        success: false,
+        message: 'Target user is not a participant of this meeting.'
+      });
+    }
+
+    const now = new Date();
+    participant.leftAt = now;
+    participant.isHandRaised = false;
+    participant.handRaisedAt = null;
+    if (banFromRejoin) {
+      participant.isKicked = true;
+      participant.kickedAt = now;
+    }
+
+    if (meeting.controls?.pinnedUserId && String(meeting.controls.pinnedUserId) === String(targetUserId)) {
+      meeting.controls.pinnedUserId = null;
+    }
+
+    await meeting.save();
+
+    if (meeting.status === 'ONGOING') {
+      await removeLiveKitParticipant({
+        roomName: meeting.livekitRoomName,
+        identity: targetUserId
+      });
+    }
+
+    const targetUser = await User.findById(targetUserId).select('_id name avatar');
+    const allParticipantIds = meeting.participants.map((p) => String(p.userId));
+
+    emitToUsers(allParticipantIds, 'meeting:participant_kicked', {
+      meetingId: String(meeting._id),
+      kickedUser: targetUser || { _id: targetUserId },
+      banFromRejoin: Boolean(banFromRejoin),
+      reason: String(reason || '').trim(),
+      byHost: {
+        _id: req.user._id,
+        name: req.user.name
+      },
+      timestamp: now.toISOString()
+    });
+
+    const populated = await populateMeetingQuery(Meeting.findById(meeting._id));
+    return res.status(200).json({
+      success: true,
+      message: 'Participant removed from meeting successfully.',
+      data: populated
+    });
+  } catch (error) {
+    console.error('Kick participant error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while kicking participant.',
+      error: error.message
+    });
+  }
+};
+
+// PATCH /meetings/:id/controls/settings (Host only — lock room & manage member media permissions)
+exports.updateMeetingControls = async (req, res) => {
+  try {
+    const myId = req.user._id;
+    const { id } = req.params;
+    const { isLocked, allowMemberMic, allowMemberCamera, allowMemberScreenShare } = req.body || {};
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid meeting ID.' });
+    }
+
+    const meeting = await Meeting.findById(id);
+    if (!meeting) {
+      return res.status(404).json({ success: false, message: 'Meeting not found.' });
+    }
+
+    if (String(meeting.hostId) !== String(myId)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only the meeting host can update room controls.'
+      });
+    }
+
+    if (!meeting.controls) {
+      meeting.controls = {};
+    }
+
+    if (typeof isLocked === 'boolean') meeting.controls.isLocked = isLocked;
+    if (typeof allowMemberMic === 'boolean') meeting.controls.allowMemberMic = allowMemberMic;
+    if (typeof allowMemberCamera === 'boolean') meeting.controls.allowMemberCamera = allowMemberCamera;
+    if (typeof allowMemberScreenShare === 'boolean') {
+      meeting.controls.allowMemberScreenShare = allowMemberScreenShare;
+    }
+
+    await meeting.save();
+
+    const memberIds = meeting.participants
+      .map((p) => String(p.userId))
+      .filter((uid) => uid !== String(myId));
+
+    if (meeting.status === 'ONGOING') {
+      await syncLiveKitMemberPermissions({
+        roomName: meeting.livekitRoomName,
+        memberIdentities: memberIds,
+        controls: meeting.controls
+      });
+
+      // Immediately mute currently publishing audio/video tracks if Host revoked those permissions
+      if (allowMemberMic === false || allowMemberCamera === false) {
+        await muteLiveKitParticipantTracks({
+          roomName: meeting.livekitRoomName,
+          identities: memberIds,
+          muteAudio: allowMemberMic === false,
+          muteVideo: allowMemberCamera === false
+        });
+      }
+    }
+
+    const populated = await populateMeetingQuery(Meeting.findById(meeting._id));
+    const allParticipantIds = meeting.participants.map((p) => String(p.userId));
+    emitToUsers(allParticipantIds, 'meeting:controls_updated', {
+      meetingId: String(meeting._id),
+      controls: populated.controls,
+      byHost: {
+        _id: req.user._id,
+        name: req.user.name
+      },
+      timestamp: new Date().toISOString()
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Meeting controls updated successfully.',
+      data: populated
+    });
+  } catch (error) {
+    console.error('Update meeting controls error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while updating meeting controls.',
+      error: error.message
+    });
+  }
+};
+
+// POST /meetings/:id/controls/pin (Host only — spotlight / pin or unpin a participant for everyone)
+exports.pinParticipant = async (req, res) => {
+  try {
+    const myId = req.user._id;
+    const { id } = req.params;
+    const { targetUserId = null } = req.body || {};
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid meeting ID.' });
+    }
+
+    const meeting = await Meeting.findById(id);
+    if (!meeting) {
+      return res.status(404).json({ success: false, message: 'Meeting not found.' });
+    }
+
+    if (String(meeting.hostId) !== String(myId)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only the meeting host can spotlight or pin a participant.'
+      });
+    }
+
+    if (!meeting.controls) {
+      meeting.controls = {};
+    }
+
+    if (targetUserId === null || targetUserId === '') {
+      meeting.controls.pinnedUserId = null;
+    } else {
+      if (!mongoose.Types.ObjectId.isValid(targetUserId)) {
+        return res.status(400).json({ success: false, message: 'Invalid targetUserId.' });
+      }
+      const isParticipant = meeting.participants.some(
+        (p) => String(p.userId) === String(targetUserId)
+      );
+      if (!isParticipant) {
+        return res.status(404).json({
+          success: false,
+          message: 'Target user is not a participant of this meeting.'
+        });
+      }
+      meeting.controls.pinnedUserId = targetUserId;
+    }
+
+    await meeting.save();
+    const populated = await populateMeetingQuery(Meeting.findById(meeting._id));
+    const allParticipantIds = meeting.participants.map((p) => String(p.userId));
+
+    emitToUsers(allParticipantIds, 'meeting:spotlight_updated', {
+      meetingId: String(meeting._id),
+      pinnedUser: populated.controls?.pinnedUserId || null,
+      byHost: {
+        _id: req.user._id,
+        name: req.user.name
+      },
+      timestamp: new Date().toISOString()
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: meeting.controls.pinnedUserId
+        ? 'Participant pinned to spotlight successfully.'
+        : 'Spotlight cleared successfully.',
+      data: populated
+    });
+  } catch (error) {
+    console.error('Pin participant error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while updating spotlight.',
+      error: error.message
+    });
+  }
+};
+
+// PATCH /meetings/:id/hand (Participant toggles own hand, or Host lowers a member's hand)
+exports.toggleRaiseHand = async (req, res) => {
+  try {
+    const myId = req.user._id;
+    const { id } = req.params;
+    const { raised, targetUserId } = req.body || {};
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid meeting ID.' });
+    }
+
+    const meeting = await Meeting.findById(id);
+    if (!meeting) {
+      return res.status(404).json({ success: false, message: 'Meeting not found.' });
+    }
+
+    const isHost = String(meeting.hostId) === String(myId);
+    const effectiveTargetId = targetUserId && isHost ? String(targetUserId) : String(myId);
+
+    if (targetUserId && !isHost && String(targetUserId) !== String(myId)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only the host can lower another participant\'s hand.'
+      });
+    }
+
+    const participant = meeting.participants.find(
+      (p) => String(p.userId) === effectiveTargetId
+    );
+    if (!participant) {
+      return res.status(403).json({
+        success: false,
+        message: 'User is not a participant of this meeting.'
+      });
+    }
+
+    const nextRaised = typeof raised === 'boolean' ? raised : !participant.isHandRaised;
+    participant.isHandRaised = nextRaised;
+    participant.handRaisedAt = nextRaised ? new Date() : null;
+    await meeting.save();
+
+    const targetUser = await User.findById(effectiveTargetId).select('_id name avatar');
+    const allParticipantIds = meeting.participants.map((p) => String(p.userId));
+
+    emitToUsers(allParticipantIds, 'meeting:hand_updated', {
+      meetingId: String(meeting._id),
+      user: targetUser || { _id: effectiveTargetId },
+      isHandRaised: participant.isHandRaised,
+      handRaisedAt: participant.handRaisedAt,
+      updatedBy: {
+        _id: req.user._id,
+        name: req.user.name
+      }
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: participant.isHandRaised ? 'Hand raised.' : 'Hand lowered.',
+      data: {
+        meetingId: String(meeting._id),
+        userId: effectiveTargetId,
+        isHandRaised: participant.isHandRaised,
+        handRaisedAt: participant.handRaisedAt
+      }
+    });
+  } catch (error) {
+    console.error('Toggle raise hand error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while updating hand status.',
       error: error.message
     });
   }
