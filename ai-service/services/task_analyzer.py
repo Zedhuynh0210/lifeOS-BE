@@ -5,6 +5,7 @@ Hybrid Task Analyzer:
 - Fallback thông minh: Nếu chưa có GEMINI_API_KEY, vẫn kết hợp dự đoán ML + template chi tiết theo category.
 """
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -128,7 +129,13 @@ async def call_gemini_for_breakdown(
     if not api_key:
         return None
 
-    model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    primary_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    candidate_models = list(dict.fromkeys([
+        primary_model,
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-2.5-flash-lite"
+    ]))
     lang_instruction = "Vietnamese (Tiếng Việt)" if language == "vi" else "English"
 
     context_label = f'Meeting Title: {meeting_title}' if meeting_title else 'Context: Personal Task (Standalone)'
@@ -161,7 +168,6 @@ Return ONLY valid JSON with this exact schema:
 Generate between 4 and 6 concrete subtasks and 2 to 3 risksAndTips.
 """.strip()
 
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -170,20 +176,29 @@ Generate between 4 and 6 concrete subtasks and 2 to 3 risksAndTips.
         }
     }
 
-    try:
-        async with httpx.AsyncClient(timeout=25.0) as client:
-            resp = await client.post(endpoint, json=payload)
-            if resp.status_code != 200:
-                print(f"[LifeOS AI] Gemini API returned {resp.status_code} (model={model_name}): {resp.text[:300]}")
-                return None
-            data = resp.json()
-            text_out = data["candidates"][0]["content"]["parts"][0]["text"]
-            parsed = json.loads(text_out)
-            parsed["model"] = f"hybrid-ml+{model_name}"
-            return parsed
-    except Exception as exc:
-        print(f"[LifeOS AI] Gemini API exception (model={model_name}): {exc}")
-        return None
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        for model_name in candidate_models:
+            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+            for attempt in range(2):
+                try:
+                    resp = await client.post(endpoint, json=payload)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        text_out = data["candidates"][0]["content"]["parts"][0]["text"]
+                        parsed = json.loads(text_out)
+                        parsed["model"] = f"hybrid-ml+{model_name}"
+                        return parsed
+
+                    print(f"[LifeOS AI] Gemini API returned {resp.status_code} (model={model_name}, attempt={attempt + 1}): {resp.text[:250]}")
+                    if resp.status_code in (429, 503) and attempt == 0:
+                        await asyncio.sleep(1.2)
+                        continue
+                    break
+                except Exception as exc:
+                    print(f"[LifeOS AI] Gemini API exception (model={model_name}, attempt={attempt + 1}): {exc}")
+                    break
+
+    return None
 
 
 async def analyze_meeting_task(req_data: Dict[str, Any]) -> Dict[str, Any]:
