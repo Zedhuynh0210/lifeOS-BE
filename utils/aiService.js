@@ -126,10 +126,17 @@ const buildRuleBasedFallback = (payload) => {
   const estimatedHours = isHigh ? 6 : isLow ? 2 : 4;
 
   const isEn = payload.language === 'en';
+  const hasMeeting = Boolean(payload.meetingTitle && String(payload.meetingTitle).trim());
+  const summary = hasMeeting
+    ? (isEn
+        ? `Deliver "${payload.taskTitle}" for meeting "${payload.meetingTitle}".`
+        : `Hoàn thành đầu việc "${payload.taskTitle}" trong cuộc họp "${payload.meetingTitle}".`)
+    : (isEn
+        ? `Deliver personal task "${payload.taskTitle}".`
+        : `Hoàn thành đầu việc cá nhân "${payload.taskTitle}".`);
+
   return normalizeAnalysisResult({
-    summary: isEn
-      ? `Deliver "${payload.taskTitle}" for meeting "${payload.meetingTitle}".`
-      : `Hoàn thành đầu việc "${payload.taskTitle}" trong cuộc họp "${payload.meetingTitle}".`,
+    summary,
     detailedDescription: isEn
       ? `Requirement: ${payload.rawRequirement || payload.taskTitle}\nAssignee: ${payload.assigneeName || 'Member'}\nEstimated effort: ~${estimatedHours}h.`
       : `Yêu cầu chi tiết: ${payload.rawRequirement || payload.taskTitle}\nNgười phụ trách: ${payload.assigneeName || 'Thành viên'}\nThời lượng dự kiến: ~${estimatedHours} giờ.`,

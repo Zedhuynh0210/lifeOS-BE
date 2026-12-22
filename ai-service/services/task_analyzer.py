@@ -131,15 +131,16 @@ async def call_gemini_for_breakdown(
     model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
     lang_instruction = "Vietnamese (Tiếng Việt)" if language == "vi" else "English"
 
+    context_label = f'Meeting Title: {meeting_title}' if meeting_title else 'Context: Personal Task (Standalone)'
     prompt = f"""
-You are a senior technical project manager assisting a team meeting in LifeOS.
-Analyze the following task assigned by the meeting host and return a strict JSON object in {lang_instruction}.
+You are a senior technical project manager assisting a user in LifeOS.
+Analyze the following task and return a strict JSON object in {lang_instruction}.
 
-Meeting Title: {meeting_title}
+{context_label}
 Meeting Agenda: {meeting_agenda or "N/A"}
-Assignee: {assignee_name or "Team Member"}
+Assignee: {assignee_name or "User"}
 Task Title: {task_title}
-Host Requirement: {raw_requirement or task_title}
+Task Requirement / Notes: {raw_requirement or task_title}
 Deadline: {deadline or "Not specified"}
 Local ML Estimate Hint: priority={ml_prediction['suggestedPriority']}, estimatedHours={ml_prediction['estimatedHours']}, category={ml_prediction['category']}
 
@@ -236,7 +237,10 @@ async def analyze_meeting_task(req_data: Dict[str, Any]) -> Dict[str, Any]:
     default_tips = CATEGORY_TIPS_VI.get(category, CATEGORY_TIPS_VI["GENERAL"])
 
     req_note = raw_requirement or task_title
-    summary = f"Hoàn thành đầu việc \"{task_title}\" (nhóm {category}) thuộc cuộc họp \"{meeting_title}\"."
+    if meeting_title:
+        summary = f"Hoàn thành đầu việc \"{task_title}\" (nhóm {category}) thuộc cuộc họp \"{meeting_title}\"."
+    else:
+        summary = f"Hoàn thành đầu việc cá nhân \"{task_title}\" (nhóm {category})."
     detailed_desc = (
         f"Mục tiêu: {req_note}\n"
         f"- Người phụ trách: {assignee_name or 'Thành viên'}\n"

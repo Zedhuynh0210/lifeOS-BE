@@ -39,7 +39,7 @@ def verify_service_key(x_ai_service_key: Optional[str]) -> None:
 
 
 class AnalyzeTaskRequest(BaseModel):
-    meetingTitle: str = Field(..., min_length=1)
+    meetingTitle: Optional[str] = ""
     meetingAgenda: Optional[str] = ""
     taskTitle: str = Field(..., min_length=1)
     rawRequirement: Optional[str] = ""
