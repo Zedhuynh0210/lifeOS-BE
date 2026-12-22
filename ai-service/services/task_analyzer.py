@@ -128,7 +128,7 @@ async def call_gemini_for_breakdown(
     if not api_key:
         return None
 
-    model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     lang_instruction = "Vietnamese (Tiếng Việt)" if language == "vi" else "English"
 
     context_label = f'Meeting Title: {meeting_title}' if meeting_title else 'Context: Personal Task (Standalone)'

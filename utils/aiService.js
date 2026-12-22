@@ -68,7 +68,7 @@ const callDirectGeminiFallback = async (payload) => {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) return null;
 
-  const modelName = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+  const modelName = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
   const langLabel = payload.language === 'en' ? 'English' : 'Vietnamese (Tiếng Việt)';
 
   const prompt = `
