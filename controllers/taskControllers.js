@@ -1152,11 +1152,15 @@ exports.analyzeTask = async (req, res) => {
       meetingDoc = await Meeting.findById(task.meetingId).select('title agenda participants');
     }
 
+    if (!task.rawRequirement) {
+      task.rawRequirement = (task.description && task.description.trim()) || task.title;
+    }
+
     const analysis = await analyzeMeetingTaskWithAI({
       meetingTitle: meetingDoc?.title || '',
       meetingAgenda: meetingDoc?.agenda || '',
       taskTitle: task.title,
-      rawRequirement: task.rawRequirement || task.description || '',
+      rawRequirement: task.rawRequirement,
       assigneeName: req.user.name || '',
       deadline: task.deadline ? task.deadline.toISOString() : null,
       language

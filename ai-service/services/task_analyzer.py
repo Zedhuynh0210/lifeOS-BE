@@ -174,13 +174,15 @@ Generate between 4 and 6 concrete subtasks and 2 to 3 risksAndTips.
         async with httpx.AsyncClient(timeout=25.0) as client:
             resp = await client.post(endpoint, json=payload)
             if resp.status_code != 200:
+                print(f"[LifeOS AI] Gemini API returned {resp.status_code} (model={model_name}): {resp.text[:300]}")
                 return None
             data = resp.json()
             text_out = data["candidates"][0]["content"]["parts"][0]["text"]
             parsed = json.loads(text_out)
             parsed["model"] = f"hybrid-ml+{model_name}"
             return parsed
-    except Exception:
+    except Exception as exc:
+        print(f"[LifeOS AI] Gemini API exception (model={model_name}): {exc}")
         return None
 
 
