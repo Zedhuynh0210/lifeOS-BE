@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from services.task_analyzer import analyze_meeting_task, load_or_train_models, reload_models
 from services.face_attendance import (
     extract_face_descriptor,
-    is_face_service_ready,
+    get_face_service_diagnostics,
     verify_face_frame
 )
 
@@ -59,7 +59,7 @@ def health_check():
         "status": "ok",
         "service": "lifeos-ai-service",
         "geminiConfigured": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "faceServiceReady": is_face_service_ready()
+        **get_face_service_diagnostics()
     }
 
 

@@ -7,38 +7,59 @@ Phase 5: Lightweight AI Face Attendance Service (OpenCV Haar Cascade + Spatial G
 """
 
 import base64
+import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
 cv2: Any = None
+_CV2_IMPORT_ERROR: Optional[str] = None
 try:
     import cv2 as _cv2  # type: ignore[import-not-found]
     cv2 = _cv2
-except ImportError:
+except Exception as exc:
     cv2 = None
+    _CV2_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
 
 _FACE_CASCADE = None
+_CASCADE_ERROR: Optional[str] = None
 
 
 def _get_face_cascade():
-    global _FACE_CASCADE
-    if cv2 is None or not hasattr(cv2, "CascadeClassifier") or not hasattr(cv2, "imdecode"):
+    global _FACE_CASCADE, _CASCADE_ERROR
+    if cv2 is None:
+        _CASCADE_ERROR = _CV2_IMPORT_ERROR or "cv2 is not installed"
+        return None
+    if not hasattr(cv2, "CascadeClassifier") or not hasattr(cv2, "imdecode"):
+        _CASCADE_ERROR = f"cv2 loaded from {getattr(cv2, '__file__', 'unknown')} but missing CascadeClassifier/imdecode"
         return None
     if _FACE_CASCADE is None:
         haarcascades_dir = getattr(getattr(cv2, "data", None), "haarcascades", "")
         if not haarcascades_dir:
+            _CASCADE_ERROR = "cv2.data.haarcascades path is empty"
             return None
         cascade_path = haarcascades_dir + "haarcascade_frontalface_default.xml"
         cascade = cv2.CascadeClassifier(cascade_path)
         if cascade.empty():
+            _CASCADE_ERROR = f"CascadeClassifier failed to load {cascade_path}"
             return None
         _FACE_CASCADE = cascade
+        _CASCADE_ERROR = None
     return _FACE_CASCADE
 
 
 def is_face_service_ready() -> bool:
     return _get_face_cascade() is not None
+
+
+def get_face_service_diagnostics() -> Dict[str, Any]:
+    ready = is_face_service_ready()
+    return {
+        "faceServiceReady": ready,
+        "pythonVersion": sys.version.split()[0],
+        "cv2Version": getattr(cv2, "__version__", None) if cv2 is not None else None,
+        "faceServiceError": None if ready else _CASCADE_ERROR
+    }
 
 
 def _decode_base64_image(image_base64: str) -> Optional[np.ndarray]:
