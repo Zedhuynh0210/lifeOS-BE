@@ -23,10 +23,12 @@ _FACE_CASCADE = None
 
 def _get_face_cascade():
     global _FACE_CASCADE
-    if cv2 is None:
+    if cv2 is None or not hasattr(cv2, "CascadeClassifier") or not hasattr(cv2, "imdecode"):
         return None
     if _FACE_CASCADE is None:
         haarcascades_dir = getattr(getattr(cv2, "data", None), "haarcascades", "")
+        if not haarcascades_dir:
+            return None
         cascade_path = haarcascades_dir + "haarcascade_frontalface_default.xml"
         cascade = cv2.CascadeClassifier(cascade_path)
         if cascade.empty():
