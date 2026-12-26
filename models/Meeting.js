@@ -122,7 +122,7 @@ const meetingSchema = new mongoose.Schema({
       default: null
     }
   },
-  // Reserved for Phase 5 AI Face Attendance & 10-minute absence alert
+  // Phase 5 AI Face Attendance & 10-minute absence alert
   attendanceSettings: {
     enabled: {
       type: Boolean,
@@ -133,6 +133,10 @@ const meetingSchema = new mongoose.Schema({
       default: 10,
       min: 1,
       max: 60
+    },
+    requireApprovedFace: {
+      type: Boolean,
+      default: false
     }
   }
 }, {

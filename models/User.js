@@ -72,6 +72,65 @@ const userSchema = new mongoose.Schema({
     type: String,
     default: null
   },
+  // Phase 5: Anti-cheat Face Profile (Admin approval & lock before meetings)
+  faceProfile: {
+    status: {
+      type: String,
+      enum: ['NONE', 'PENDING', 'APPROVED', 'REJECTED'],
+      default: 'NONE'
+    },
+    facePhotoUrl: {
+      type: String,
+      default: ''
+    },
+    pendingPhotoUrl: {
+      type: String,
+      default: ''
+    },
+    descriptor: {
+      type: [Number],
+      default: [],
+      select: false
+    },
+    pendingDescriptor: {
+      type: [Number],
+      default: [],
+      select: false
+    },
+    canChangeFace: {
+      type: Boolean,
+      default: false
+    },
+    changeRequested: {
+      type: Boolean,
+      default: false
+    },
+    changeRequestReason: {
+      type: String,
+      default: ''
+    },
+    changeRequestedAt: {
+      type: Date,
+      default: null
+    },
+    submittedAt: {
+      type: Date,
+      default: null
+    },
+    reviewedAt: {
+      type: Date,
+      default: null
+    },
+    reviewedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null
+    },
+    rejectionReason: {
+      type: String,
+      default: ''
+    }
+  },
   refreshTokens: {
     type: [
       {

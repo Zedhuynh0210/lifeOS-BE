@@ -849,4 +849,102 @@ router.post('/:id/controls/pin', authenticateToken, meetingController.pinPartici
  */
 router.patch('/:id/hand', authenticateToken, meetingController.toggleRaiseHand);
 
+/**
+ * @swagger
+ * /meetings/{id}/attendance/heartbeat:
+ *   post:
+ *     summary: Submit periodic webcam frame or camera-off heartbeat for AI Face Attendance
+ *     description: Sends frame to Python `ai-service` (`/ai/face/verify`), compares with user's Admin-approved face descriptor, warns member at 80% absence threshold, and alerts Host via Socket.IO & DB Notification after 10 minutes of continuous absence or 2 consecutive identity mismatches.
+ *     tags: [Meetings]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               imageBase64:
+ *                 type: string
+ *                 description: Base64 JPEG snapshot captured from webcam
+ *               cameraOff:
+ *                 type: boolean
+ *                 default: false
+ *     responses:
+ *       200:
+ *         description: Attendance heartbeat processed successfully
+ *       403:
+ *         description: Not a participant of this meeting
+ */
+router.post('/:id/attendance/heartbeat', authenticateToken, meetingController.submitAttendanceHeartbeat);
+
+/**
+ * @swagger
+ * /meetings/{id}/attendance:
+ *   get:
+ *     summary: Get live AI attendance dashboard & approved member face roster
+ *     description: Host receives all participant attendance records plus `faceRoster` (Admin-approved face photos & status). Regular members receive their own attendance record.
+ *     tags: [Meetings]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Attendance data retrieved successfully
+ *       403:
+ *         description: Access denied
+ */
+router.get('/:id/attendance', authenticateToken, meetingController.getMeetingAttendance);
+
+/**
+ * @swagger
+ * /meetings/{id}/attendance/settings:
+ *   patch:
+ *     summary: "[Host] Configure AI Face Attendance settings (enabled, threshold minutes, requireApprovedFace)"
+ *     tags: [Meetings]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               enabled:
+ *                 type: boolean
+ *               absenceThresholdMinutes:
+ *                 type: integer
+ *                 minimum: 1
+ *                 maximum: 60
+ *                 default: 10
+ *               requireApprovedFace:
+ *                 type: boolean
+ *                 default: false
+ *     responses:
+ *       200:
+ *         description: Attendance settings updated successfully
+ *       403:
+ *         description: Only the host can update attendance settings
+ */
+router.patch('/:id/attendance/settings', authenticateToken, meetingController.updateAttendanceSettings);
+
 module.exports = router;

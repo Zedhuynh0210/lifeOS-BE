@@ -172,6 +172,101 @@ const analyzeMeetingTaskWithAI = async (payload) => {
   return buildRuleBasedFallback(payload);
 };
 
+const extractFaceProfileWithAI = async ({ imageBase64 }) => {
+  const baseUrl = (process.env.AI_SERVICE_URL || '').trim().replace(/\/+$/, '');
+  if (!baseUrl) {
+    const err = new Error('AI_SERVICE_URL is not configured for face extraction.');
+    err.status = 503;
+    throw err;
+  }
+
+  const serviceKey = (process.env.AI_SERVICE_KEY || '').trim();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+
+  try {
+    const res = await fetch(`${baseUrl}/ai/face/extract`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(serviceKey ? { 'x-ai-service-key': serviceKey } : {})
+      },
+      body: JSON.stringify({ imageBase64 }),
+      signal: controller.signal
+    });
+
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json?.success) {
+      const err = new Error(json?.detail || json?.message || `AI face extract failed (HTTP ${res.status})`);
+      err.status = res.status >= 400 && res.status < 500 ? res.status : 502;
+      throw err;
+    }
+    return json.data;
+  } finally {
+    clearTimeout(timeout);
+  }
+};
+
+const verifyMeetingFaceWithAI = async ({ imageBase64, referenceDescriptor = null, threshold = 0.78 }) => {
+  const baseUrl = (process.env.AI_SERVICE_URL || '').trim().replace(/\/+$/, '');
+  if (!baseUrl) {
+    return {
+      faceDetected: true,
+      faceCount: 1,
+      identityMatched: null,
+      similarity: 1,
+      status: 'PRESENT',
+      model: 'ai-service-unconfigured-fallback'
+    };
+  }
+
+  const serviceKey = (process.env.AI_SERVICE_KEY || '').trim();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const res = await fetch(`${baseUrl}/ai/face/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(serviceKey ? { 'x-ai-service-key': serviceKey } : {})
+      },
+      body: JSON.stringify({
+        imageBase64,
+        referenceDescriptor: Array.isArray(referenceDescriptor) && referenceDescriptor.length > 0
+          ? referenceDescriptor
+          : null,
+        threshold
+      }),
+      signal: controller.signal
+    });
+
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const json = await res.json();
+    if (!json?.success || !json?.data) {
+      throw new Error('Invalid AI face verify response');
+    }
+    return json.data;
+  } catch (err) {
+    console.warn(`[AI Service]: Python face verify unavailable (${err.message})`);
+    return {
+      faceDetected: false,
+      faceCount: 0,
+      identityMatched: null,
+      similarity: 0,
+      status: 'ABSENT',
+      model: 'ai-face-error-fallback',
+      error: err.message
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+};
+
 module.exports = {
-  analyzeMeetingTaskWithAI
+  analyzeMeetingTaskWithAI,
+  extractFaceProfileWithAI,
+  verifyMeetingFaceWithAI
 };

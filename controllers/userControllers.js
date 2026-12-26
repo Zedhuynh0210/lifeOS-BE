@@ -1,9 +1,14 @@
+const mongoose = require('mongoose');
 const User = require('../models/User');
+const Notification = require('../models/Notification');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const { sendEmail } = require('../utils/email');
 const { cloudinary, isCloudinaryConfigured } = require('../config/cloudinary');
+const { clearUserCache } = require('../utils/cache');
+const { emitToUser, emitNewNotification } = require('../utils/socket');
+const { extractFaceProfileWithAI } = require('../utils/aiService');
 const fs = require('fs');
 const { OAuth2Client } = require('google-auth-library');
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
@@ -1005,6 +1010,442 @@ exports.logout = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error during logout.',
+      error: error.message
+    });
+  }
+};
+
+// ======================== PHASE 5: ANTI-CHEAT FACE PROFILE (USER & ADMIN) ========================
+
+const formatFaceProfile = (fp = {}) => ({
+  status: fp?.status || 'NONE',
+  facePhotoUrl: fp?.facePhotoUrl || '',
+  pendingPhotoUrl: fp?.pendingPhotoUrl || '',
+  canChangeFace: Boolean(fp?.canChangeFace),
+  changeRequested: Boolean(fp?.changeRequested),
+  changeRequestReason: fp?.changeRequestReason || '',
+  changeRequestedAt: fp?.changeRequestedAt || null,
+  submittedAt: fp?.submittedAt || null,
+  reviewedAt: fp?.reviewedAt || null,
+  rejectionReason: fp?.rejectionReason || ''
+});
+
+const notifyAdminsFaceEvent = async ({ title, message, type, metadata }) => {
+  try {
+    const admins = await User.find({ role: 'ADMIN', status: 'ACTIVE' }).select('_id');
+    await Promise.all(
+      admins.map(async (admin) => {
+        const notification = new Notification({
+          userId: admin._id,
+          title,
+          message,
+          type,
+          metadata
+        });
+        await notification.save();
+        await clearUserCache('notifications', admin._id);
+        await emitNewNotification(admin._id, notification);
+      })
+    );
+  } catch (err) {
+    console.error('[FaceProfile]: Failed to notify admins:', err.message);
+  }
+};
+
+// GET /users/face-profile (Current user's face profile status)
+exports.getMyFaceProfile = async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id).select('name email avatar faceProfile');
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+    return res.status(200).json({
+      success: true,
+      message: 'Face profile retrieved successfully.',
+      data: formatFaceProfile(user.faceProfile)
+    });
+  } catch (error) {
+    console.error('Get my face profile error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while retrieving face profile.',
+      error: error.message
+    });
+  }
+};
+
+// POST /users/face-profile (Register or update face photo -> enters PENDING for Admin approval)
+exports.registerFaceProfile = async (req, res) => {
+  try {
+    let imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
+
+    if (!imageBase64 && req.file && req.file.path) {
+      const fileBuf = fs.readFileSync(req.file.path);
+      const mime = req.file.mimetype || 'image/jpeg';
+      imageBase64 = `data:${mime};base64,${fileBuf.toString('base64')}`;
+      try { fs.unlinkSync(req.file.path); } catch (_) { /* ignore */ }
+    }
+
+    if (!imageBase64) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide imageBase64 or upload a portrait image file.'
+      });
+    }
+
+    const user = await User.findById(req.user._id).select('+faceProfile.descriptor +faceProfile.pendingDescriptor');
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    const currentStatus = user.faceProfile?.status || 'NONE';
+    const canChangeFace = Boolean(user.faceProfile?.canChangeFace);
+
+    if (currentStatus === 'PENDING') {
+      return res.status(400).json({
+        success: false,
+        code: 'FACE_PENDING_APPROVAL',
+        message: 'Your face registration is already pending admin approval.'
+      });
+    }
+
+    if (currentStatus === 'APPROVED' && !canChangeFace) {
+      return res.status(403).json({
+        success: false,
+        code: 'FACE_CHANGE_LOCKED',
+        message: 'Your approved face profile is locked. Please request admin approval before changing your face.'
+      });
+    }
+
+    // 1. Validate & extract face descriptor via Python AI service
+    const extracted = await extractFaceProfileWithAI({ imageBase64 });
+    if (!extracted?.faceDetected || !Array.isArray(extracted.descriptor) || extracted.descriptor.length === 0) {
+      return res.status(400).json({
+        success: false,
+        code: 'NO_FACE_DETECTED',
+        message: extracted?.error || 'No clear frontal face detected. Please retake your photo in good lighting.'
+      });
+    }
+
+    // 2. Upload portrait photo to Cloudinary so Admin & Host can visually verify
+    let photoUrl = '';
+    const dataUri = imageBase64.startsWith('data:')
+      ? imageBase64
+      : `data:image/jpeg;base64,${imageBase64}`;
+
+    if (isCloudinaryConfigured) {
+      const uploaded = await cloudinary.uploader.upload(dataUri, {
+        folder: 'lifeos/face-profiles',
+        resource_type: 'image',
+        transformation: [{ width: 640, crop: 'limit', quality: 'auto:good' }]
+      });
+      photoUrl = uploaded.secure_url;
+    }
+
+    if (!user.faceProfile) {
+      user.faceProfile = {};
+    }
+
+    user.faceProfile.status = 'PENDING';
+    user.faceProfile.pendingPhotoUrl = photoUrl;
+    user.faceProfile.pendingDescriptor = extracted.descriptor;
+    user.faceProfile.canChangeFace = false;
+    user.faceProfile.changeRequested = false;
+    user.faceProfile.changeRequestReason = '';
+    user.faceProfile.changeRequestedAt = null;
+    user.faceProfile.submittedAt = new Date();
+    user.faceProfile.rejectionReason = '';
+    await user.save();
+
+    await notifyAdminsFaceEvent({
+      title: 'Hồ sơ khuôn mặt mới chờ duyệt',
+      message: `${user.name} (${user.email}) vừa gửi ảnh đăng ký khuôn mặt chờ Admin phê duyệt.`,
+      type: 'FACE_PROFILE_UPDATE',
+      metadata: {
+        userId: user._id,
+        status: 'PENDING',
+        pendingPhotoUrl: photoUrl
+      }
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Face profile submitted successfully. Waiting for admin approval.',
+      data: formatFaceProfile(user.faceProfile)
+    });
+  } catch (error) {
+    console.error('Register face profile error:', error);
+    return res.status(error.status || 500).json({
+      success: false,
+      message: error.message || 'Server error while registering face profile.'
+    });
+  }
+};
+
+// POST /users/face-profile/request-change (User asks Admin to unlock face change)
+exports.requestFaceChange = async (req, res) => {
+  try {
+    const reason = String(req.body?.reason || '').trim();
+    const user = await User.findById(req.user._id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    if (user.faceProfile?.status !== 'APPROVED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Only users with an approved face profile need to request a face change.'
+      });
+    }
+
+    if (user.faceProfile?.canChangeFace) {
+      return res.status(200).json({
+        success: true,
+        message: 'Admin has already unlocked face change for your account. You can submit a new photo now.',
+        data: formatFaceProfile(user.faceProfile)
+      });
+    }
+
+    user.faceProfile.changeRequested = true;
+    user.faceProfile.changeRequestReason = reason || 'User requested to update face photo.';
+    user.faceProfile.changeRequestedAt = new Date();
+    await user.save();
+
+    await notifyAdminsFaceEvent({
+      title: 'Yêu cầu mở khóa đổi khuôn mặt',
+      message: `${user.name} xin phép đổi ảnh khuôn mặt: "${user.faceProfile.changeRequestReason}".`,
+      type: 'FACE_CHANGE_REQUEST',
+      metadata: {
+        userId: user._id,
+        reason: user.faceProfile.changeRequestReason
+      }
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Face change request sent to admin.',
+      data: formatFaceProfile(user.faceProfile)
+    });
+  } catch (error) {
+    console.error('Request face change error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while requesting face change.',
+      error: error.message
+    });
+  }
+};
+
+// GET /users/admin/face-profiles (Admin only — list face profile submissions & change requests)
+exports.adminListFaceProfiles = async (req, res) => {
+  try {
+    const statusFilter = String(req.query.status || 'PENDING').toUpperCase();
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 20));
+    const skip = (page - 1) * limit;
+
+    const query = { status: 'ACTIVE' };
+    if (statusFilter === 'CHANGE_REQUESTED') {
+      query['faceProfile.changeRequested'] = true;
+    } else if (['PENDING', 'APPROVED', 'REJECTED'].includes(statusFilter)) {
+      query['faceProfile.status'] = statusFilter;
+    } else {
+      query['faceProfile.status'] = { $in: ['PENDING', 'APPROVED', 'REJECTED'] };
+    }
+
+    const [users, total] = await Promise.all([
+      User.find(query)
+        .select('name email avatar role faceProfile')
+        .sort({ 'faceProfile.submittedAt': -1, updatedAt: -1 })
+        .skip(skip)
+        .limit(limit),
+      User.countDocuments(query)
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Face profiles retrieved successfully.',
+      data: users.map((u) => ({
+        user: {
+          _id: u._id,
+          name: u.name,
+          email: u.email,
+          avatar: u.avatar || ''
+        },
+        faceProfile: formatFaceProfile(u.faceProfile)
+      })),
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit) || 1
+      }
+    });
+  } catch (error) {
+    console.error('Admin list face profiles error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while listing face profiles.',
+      error: error.message
+    });
+  }
+};
+
+// PATCH /users/admin/face-profiles/:userId/review (Admin approves or rejects a PENDING face profile)
+exports.adminReviewFaceProfile = async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const action = String(req.body?.action || '').toUpperCase();
+    const reason = String(req.body?.reason || '').trim();
+
+    if (!mongoose.Types.ObjectId.isValid(userId)) {
+      return res.status(400).json({ success: false, message: 'Invalid user ID.' });
+    }
+
+    if (!['APPROVE', 'REJECT'].includes(action)) {
+      return res.status(400).json({
+        success: false,
+        message: 'action must be APPROVE or REJECT.'
+      });
+    }
+
+    const user = await User.findById(userId).select('+faceProfile.descriptor +faceProfile.pendingDescriptor');
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    if (user.faceProfile?.status !== 'PENDING') {
+      return res.status(400).json({
+        success: false,
+        message: `User face profile is currently ${user.faceProfile?.status || 'NONE'}, not PENDING.`
+      });
+    }
+
+    const now = new Date();
+    if (action === 'APPROVE') {
+      user.faceProfile.facePhotoUrl = user.faceProfile.pendingPhotoUrl || user.faceProfile.facePhotoUrl;
+      user.faceProfile.descriptor = user.faceProfile.pendingDescriptor || [];
+      user.faceProfile.pendingPhotoUrl = '';
+      user.faceProfile.pendingDescriptor = [];
+      user.faceProfile.status = 'APPROVED';
+      user.faceProfile.canChangeFace = false;
+      user.faceProfile.rejectionReason = '';
+      user.faceProfile.reviewedAt = now;
+      user.faceProfile.reviewedBy = req.user._id;
+    } else {
+      user.faceProfile.status = 'REJECTED';
+      user.faceProfile.pendingPhotoUrl = '';
+      user.faceProfile.pendingDescriptor = [];
+      user.faceProfile.rejectionReason = reason || 'Ảnh khuôn mặt chưa đạt yêu cầu, vui lòng chụp lại rõ nét hơn.';
+      user.faceProfile.reviewedAt = now;
+      user.faceProfile.reviewedBy = req.user._id;
+    }
+
+    await user.save();
+
+    const formatted = formatFaceProfile(user.faceProfile);
+    const notifTitle = action === 'APPROVE'
+      ? 'Hồ sơ khuôn mặt đã được duyệt'
+      : 'Hồ sơ khuôn mặt bị từ chối';
+    const notifMsg = action === 'APPROVE'
+      ? 'Admin đã phê duyệt hồ sơ khuôn mặt của bạn. Bạn đã sẵn sàng điểm danh AI trong các cuộc họp.'
+      : `Admin đã từ chối ảnh khuôn mặt của bạn. Lý do: ${formatted.rejectionReason}`;
+
+    const notification = new Notification({
+      userId: user._id,
+      title: notifTitle,
+      message: notifMsg,
+      type: 'FACE_PROFILE_UPDATE',
+      metadata: {
+        status: formatted.status,
+        rejectionReason: formatted.rejectionReason
+      }
+    });
+    await notification.save();
+    await clearUserCache('notifications', user._id);
+    await emitNewNotification(user._id, notification);
+
+    emitToUser(user._id, 'face_profile:updated', formatted);
+
+    return res.status(200).json({
+      success: true,
+      message: action === 'APPROVE'
+        ? 'Face profile approved successfully.'
+        : 'Face profile rejected successfully.',
+      data: {
+        userId: user._id,
+        faceProfile: formatted
+      }
+    });
+  } catch (error) {
+    console.error('Admin review face profile error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while reviewing face profile.',
+      error: error.message
+    });
+  }
+};
+
+// PATCH /users/admin/face-profiles/:userId/allow-change (Admin unlocks or locks face change permission)
+exports.adminAllowFaceChange = async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const allow = req.body?.allow !== false;
+
+    if (!mongoose.Types.ObjectId.isValid(userId)) {
+      return res.status(400).json({ success: false, message: 'Invalid user ID.' });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    if (!user.faceProfile) {
+      user.faceProfile = {};
+    }
+
+    user.faceProfile.canChangeFace = Boolean(allow);
+    if (allow) {
+      user.faceProfile.changeRequested = false;
+    }
+    await user.save();
+
+    const formatted = formatFaceProfile(user.faceProfile);
+
+    const notification = new Notification({
+      userId: user._id,
+      title: allow ? 'Đã mở khóa đổi khuôn mặt' : 'Đã khóa quyền đổi khuôn mặt',
+      message: allow
+        ? 'Admin đã cho phép bạn cập nhật ảnh khuôn mặt mới trong trang Profile (ảnh mới vẫn cần Admin duyệt).'
+        : 'Admin đã khóa quyền thay đổi khuôn mặt của tài khoản bạn.',
+      type: 'FACE_PROFILE_UPDATE',
+      metadata: {
+        canChangeFace: Boolean(allow)
+      }
+    });
+    await notification.save();
+    await clearUserCache('notifications', user._id);
+    await emitNewNotification(user._id, notification);
+
+    emitToUser(user._id, 'face_profile:updated', formatted);
+
+    return res.status(200).json({
+      success: true,
+      message: allow
+        ? 'Unlocked face change permission for user.'
+        : 'Locked face change permission for user.',
+      data: {
+        userId: user._id,
+        faceProfile: formatted
+      }
+    });
+  } catch (error) {
+    console.error('Admin allow face change error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while updating face change permission.',
       error: error.message
     });
   }

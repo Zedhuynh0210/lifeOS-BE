@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const userController = require('../controllers/userControllers');
-const { authenticateToken } = require('../middleware/auth');
+const { authenticateToken, authorizeRoles } = require('../middleware/auth');
 const upload = require('../middleware/upload');
 
 /**
@@ -767,5 +767,191 @@ router.put('/set-password', authenticateToken, userController.setPassword);
  *         description: Server error
  */
 router.post('/logout', authenticateToken, userController.logout);
+
+/**
+ * @swagger
+ * /users/face-profile:
+ *   get:
+ *     summary: Get current user's Face Profile registration & approval status
+ *     tags: [Users]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Face profile retrieved successfully
+ */
+router.get('/face-profile', authenticateToken, userController.getMyFaceProfile);
+
+/**
+ * @swagger
+ * /users/face-profile:
+ *   post:
+ *     summary: Register or update Face Profile portrait (enters PENDING for Admin approval)
+ *     description: Accepts `imageBase64` (JSON) or multipart `avatar`/`file`. Locked once APPROVED unless Admin enables `canChangeFace`.
+ *     tags: [Users]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - imageBase64
+ *             properties:
+ *               imageBase64:
+ *                 type: string
+ *                 description: Base64-encoded JPEG/PNG portrait (data URI or raw base64)
+ *     responses:
+ *       200:
+ *         description: Face profile submitted for admin approval
+ *       400:
+ *         description: No face detected or already pending
+ *       403:
+ *         description: Approved face profile is locked (FACE_CHANGE_LOCKED)
+ */
+router.post('/face-profile', authenticateToken, upload.single('file'), userController.registerFaceProfile);
+
+/**
+ * @swagger
+ * /users/face-profile/request-change:
+ *   post:
+ *     summary: Request Admin permission to change an approved Face Profile
+ *     tags: [Users]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               reason:
+ *                 type: string
+ *                 example: Đổi kiểu tóc và đeo kính mới
+ *     responses:
+ *       200:
+ *         description: Change request submitted to admin
+ */
+router.post('/face-profile/request-change', authenticateToken, userController.requestFaceChange);
+
+/**
+ * @swagger
+ * /users/admin/face-profiles:
+ *   get:
+ *     summary: "[Admin] List user Face Profile submissions and change requests"
+ *     tags: [Users]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: status
+ *         schema:
+ *           type: string
+ *           enum: [PENDING, APPROVED, REJECTED, CHANGE_REQUESTED, ALL]
+ *           default: PENDING
+ *       - in: query
+ *         name: page
+ *         schema:
+ *           type: integer
+ *           default: 1
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           default: 20
+ *     responses:
+ *       200:
+ *         description: Face profiles retrieved successfully
+ *       403:
+ *         description: Admin role required
+ */
+router.get(
+  '/admin/face-profiles',
+  authenticateToken,
+  authorizeRoles('ADMIN'),
+  userController.adminListFaceProfiles
+);
+
+/**
+ * @swagger
+ * /users/admin/face-profiles/{userId}/review:
+ *   patch:
+ *     summary: "[Admin] Approve or reject a user's pending Face Profile"
+ *     tags: [Users]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: userId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - action
+ *             properties:
+ *               action:
+ *                 type: string
+ *                 enum: [APPROVE, REJECT]
+ *               reason:
+ *                 type: string
+ *                 description: Required/recommended when action is REJECT
+ *     responses:
+ *       200:
+ *         description: Face profile reviewed successfully
+ *       403:
+ *         description: Admin role required
+ */
+router.patch(
+  '/admin/face-profiles/:userId/review',
+  authenticateToken,
+  authorizeRoles('ADMIN'),
+  userController.adminReviewFaceProfile
+);
+
+/**
+ * @swagger
+ * /users/admin/face-profiles/{userId}/allow-change:
+ *   patch:
+ *     summary: "[Admin] Unlock or lock face change permission for a user"
+ *     tags: [Users]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: userId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               allow:
+ *                 type: boolean
+ *                 default: true
+ *     responses:
+ *       200:
+ *         description: Face change permission updated successfully
+ *       403:
+ *         description: Admin role required
+ */
+router.patch(
+  '/admin/face-profiles/:userId/allow-change',
+  authenticateToken,
+  authorizeRoles('ADMIN'),
+  userController.adminAllowFaceChange
+);
 
 module.exports = router;

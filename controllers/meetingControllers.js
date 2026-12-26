@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const crypto = require('crypto');
 const Meeting = require('../models/Meeting');
+const MeetingAttendance = require('../models/MeetingAttendance');
 const Task = require('../models/Task');
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
@@ -15,7 +16,7 @@ const {
   buildAllowedPublishSources,
   syncLiveKitMemberPermissions
 } = require('../utils/livekit');
-const { analyzeMeetingTaskWithAI } = require('../utils/aiService');
+const { analyzeMeetingTaskWithAI, verifyMeetingFaceWithAI } = require('../utils/aiService');
 const { getUserEntitlements } = require('../middleware/subscription');
 const {
   emitToUser,
@@ -917,12 +918,20 @@ exports.startMeeting = async (req, res) => {
     }
 
     const populated = await populateMeetingQuery(Meeting.findById(meeting._id));
+    const faceRoster = await buildMeetingFaceRoster(meeting);
+
+    emitToUser(meeting.hostId, 'meeting:face_roster', {
+      meetingId: String(meeting._id),
+      faceRoster
+    });
+
     return res.status(200).json({
       success: true,
       message: wasScheduled ? 'Meeting started successfully.' : 'Rejoined ongoing meeting as host.',
       data: {
         meeting: populated,
-        livekit
+        livekit,
+        faceRoster
       }
     });
   } catch (error) {
@@ -998,11 +1007,42 @@ exports.joinMeeting = async (req, res) => {
       });
     }
 
+    if (!isHost && meeting.attendanceSettings?.requireApprovedFace) {
+      const joiningUser = await User.findById(myId).select('faceProfile.status');
+      if (joiningUser?.faceProfile?.status !== 'APPROVED') {
+        return res.status(403).json({
+          success: false,
+          code: 'FACE_NOT_APPROVED',
+          message: 'This meeting requires an admin-approved face profile before joining.'
+        });
+      }
+    }
+
     const now = new Date();
     participant.inviteStatus = 'ACCEPTED';
     participant.joinedAt = participant.joinedAt || now;
     participant.leftAt = null;
     await meeting.save();
+
+    if (meeting.attendanceSettings?.enabled !== false) {
+      await MeetingAttendance.findOneAndUpdate(
+        { meetingId: meeting._id, userId: myId },
+        {
+          $set: {
+            status: 'PRESENT',
+            lastSeenAt: now,
+            lastHeartbeatAt: now,
+            absentSince: null,
+            warningSentAt: null,
+            absenceAlertSentAt: null
+          },
+          $setOnInsert: {
+            firstSeenAt: now
+          }
+        },
+        { upsert: true, new: true }
+      );
+    }
 
     const controls = meeting.controls || {};
     const memberPublishSources = isHost ? null : buildAllowedPublishSources(controls);
@@ -1081,6 +1121,11 @@ exports.leaveMeeting = async (req, res) => {
     participant.leftAt = now;
     await meeting.save();
 
+    await MeetingAttendance.updateOne(
+      { meetingId: meeting._id, userId: myId },
+      { $set: { status: 'LEFT', absentSince: null } }
+    );
+
     const allParticipantIds = meeting.participants.map((p) => String(p.userId));
     emitToUsers(allParticipantIds, 'meeting:participant_left', {
       meetingId: String(meeting._id),
@@ -1147,10 +1192,16 @@ exports.endMeeting = async (req, res) => {
 
     await meeting.save();
 
+    const attendanceSummary = await finalizeMeetingAttendance(meeting, now);
+
+    const summarySuffix = attendanceSummary.totalTracked > 0
+      ? ` Attendance: ${attendanceSummary.presentCount}/${attendanceSummary.totalTracked} present.`
+      : '';
+
     await postMeetingSystemMessage(
       meeting.conversationId,
       myId,
-      `${req.user.name} ended the meeting "${meeting.title}" (${formatDurationLabel(meeting.durationSeconds)}).`
+      `${req.user.name} ended the meeting "${meeting.title}" (${formatDurationLabel(meeting.durationSeconds)}).${summarySuffix}`
     );
 
     const allParticipantIds = meeting.participants.map((p) => String(p.userId));
@@ -1159,6 +1210,7 @@ exports.endMeeting = async (req, res) => {
       title: meeting.title,
       durationSeconds: meeting.durationSeconds,
       endedAt: now.toISOString(),
+      attendanceSummary,
       endedBy: {
         _id: req.user._id,
         name: req.user.name
@@ -1169,7 +1221,10 @@ exports.endMeeting = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: 'Meeting ended successfully.',
-      data: populated
+      data: {
+        ...populated.toObject(),
+        attendanceSummary
+      }
     });
   } catch (error) {
     console.error('End meeting error:', error);
@@ -2298,6 +2353,515 @@ exports.toggleRaiseHand = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while updating hand status.',
+      error: error.message
+    });
+  }
+};
+
+// ======================== PHASE 5: AI FACE ATTENDANCE, ROSTER & 10-MIN ALERTS ========================
+
+async function buildMeetingFaceRoster(meeting) {
+  const userIds = (meeting.participants || []).map((p) => p.userId);
+  const users = await User.find({ _id: { $in: userIds } })
+    .select('_id name email avatar faceProfile');
+
+  const userMap = new Map(users.map((u) => [String(u._id), u]));
+
+  return (meeting.participants || []).map((p) => {
+    const u = userMap.get(String(p.userId));
+    const fp = u?.faceProfile || {};
+    return {
+      user: u
+        ? { _id: u._id, name: u.name, email: u.email, avatar: u.avatar || '' }
+        : { _id: p.userId },
+      role: p.role,
+      inviteStatus: p.inviteStatus,
+      faceStatus: fp.status || 'NONE',
+      facePhotoUrl: fp.status === 'APPROVED' ? (fp.facePhotoUrl || '') : '',
+      approvedAt: fp.status === 'APPROVED' ? (fp.reviewedAt || null) : null
+    };
+  });
+}
+
+async function finalizeMeetingAttendance(meeting, endedAt = new Date()) {
+  const records = await MeetingAttendance.find({ meetingId: meeting._id });
+  if (records.length === 0) {
+    return { totalTracked: 0, presentCount: 0, lateCount: 0, absentCount: 0, totalAlerts: 0 };
+  }
+
+  let presentCount = 0;
+  let lateCount = 0;
+  let absentCount = 0;
+  let totalAlerts = 0;
+
+  for (const rec of records) {
+    const totalSec = (rec.totalPresentSeconds || 0) + (rec.totalAbsentSeconds || 0);
+    let rate = 100;
+    if (totalSec > 0) {
+      rate = Math.round(((rec.totalPresentSeconds || 0) / totalSec) * 100);
+    } else if (rec.status === 'ABSENT' || rec.status === 'CAMERA_OFF') {
+      rate = 0;
+    }
+
+    let finalStatus = 'ABSENT';
+    if (rate >= 70) {
+      finalStatus = 'PRESENT';
+      presentCount += 1;
+    } else if (rate >= 40) {
+      finalStatus = 'LATE';
+      lateCount += 1;
+    } else {
+      absentCount += 1;
+    }
+
+    totalAlerts += (rec.absenceAlertsCount || 0) + (rec.mismatchAlertsCount || 0);
+    rec.finalAttendanceRate = rate;
+    rec.finalStatus = finalStatus;
+    if (rec.status !== 'LEFT') {
+      rec.status = 'LEFT';
+    }
+    rec.absentSince = null;
+    await rec.save();
+  }
+
+  return {
+    totalTracked: records.length,
+    presentCount,
+    lateCount,
+    absentCount,
+    totalAlerts,
+    finalizedAt: endedAt.toISOString()
+  };
+}
+
+async function evaluateAbsenceThresholds({ meeting, record, memberUser, now = new Date() }) {
+  const isHost = String(meeting.hostId) === String(record.userId);
+  if (isHost || !record.absentSince) return { warningSent: false, alertSent: false };
+
+  const thresholdMinutes = Math.max(1, Number(meeting.attendanceSettings?.absenceThresholdMinutes || 10));
+  const absentSeconds = Math.max(0, Math.floor((now.getTime() - new Date(record.absentSince).getTime()) / 1000));
+  const absentMinutes = Math.floor(absentSeconds / 60);
+  const warningThresholdSeconds = Math.max(30, Math.floor(thresholdMinutes * 60 * 0.8));
+  const alertThresholdSeconds = thresholdMinutes * 60;
+
+  let warningSent = false;
+  let alertSent = false;
+
+  // 1. Gentle warning to member at 80% of threshold (e.g. minute 8 of 10)
+  if (absentSeconds >= warningThresholdSeconds && absentSeconds < alertThresholdSeconds && !record.warningSentAt) {
+    record.warningSentAt = now;
+    warningSent = true;
+    const remainingMin = Math.max(1, thresholdMinutes - absentMinutes);
+    emitToUser(record.userId, 'meeting:attendance_warning', {
+      meetingId: String(meeting._id),
+      meetingTitle: meeting.title,
+      absentMinutes,
+      thresholdMinutes,
+      message: `Bạn đã vắng mặt trước camera ${absentMinutes} phút. Vui lòng bật camera / quay lại trong ${remainingMin} phút tới để tránh bị báo cáo lên Host.`
+    });
+  }
+
+  // 2. Red alert to Host at 100% of threshold (default 10 minutes)
+  if (absentSeconds >= alertThresholdSeconds && !record.absenceAlertSentAt) {
+    record.absenceAlertSentAt = now;
+    record.absenceAlertsCount = (record.absenceAlertsCount || 0) + 1;
+    alertSent = true;
+
+    const memberName = memberUser?.name || 'Thành viên';
+    const alertPayload = {
+      meetingId: String(meeting._id),
+      meetingTitle: meeting.title,
+      alertType: 'ABSENCE_TIMEOUT',
+      user: memberUser
+        ? { _id: memberUser._id, name: memberUser.name, avatar: memberUser.avatar || '' }
+        : { _id: record.userId },
+      absentMinutes,
+      thresholdMinutes,
+      status: record.status,
+      timestamp: now.toISOString(),
+      message: `${memberName} đã vắng mặt trước camera ${absentMinutes} phút (vượt ngưỡng ${thresholdMinutes} phút).`
+    };
+
+    emitToUser(meeting.hostId, 'meeting:attendance_alert', alertPayload);
+
+    const notification = new Notification({
+      userId: meeting.hostId,
+      title: `Cảnh báo vắng mặt: ${meeting.title}`,
+      message: alertPayload.message,
+      type: 'MEETING_ATTENDANCE_ALERT',
+      metadata: {
+        meetingId: meeting._id,
+        memberId: record.userId,
+        alertType: 'ABSENCE_TIMEOUT',
+        absentMinutes
+      }
+    });
+    await notification.save();
+    await clearUserCache('notifications', meeting.hostId);
+    await emitNewNotification(meeting.hostId, notification);
+  }
+
+  return { warningSent, alertSent, absentSeconds, absentMinutes };
+}
+
+// Exported for 1-minute background scanner in utils/scheduler.js
+exports.evaluateAbsenceThresholds = evaluateAbsenceThresholds;
+
+// POST /meetings/:id/attendance/heartbeat (Participant sends webcam frame or cameraOff status)
+exports.submitAttendanceHeartbeat = async (req, res) => {
+  try {
+    const myId = req.user._id;
+    const { id } = req.params;
+    const { imageBase64 = '', cameraOff = false } = req.body || {};
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid meeting ID.' });
+    }
+
+    const meeting = await Meeting.findById(id);
+    if (!meeting) {
+      return res.status(404).json({ success: false, message: 'Meeting not found.' });
+    }
+
+    if (meeting.status !== 'ONGOING') {
+      return res.status(400).json({
+        success: false,
+        message: 'Meeting is not ongoing.'
+      });
+    }
+
+    if (meeting.attendanceSettings?.enabled === false) {
+      return res.status(200).json({
+        success: true,
+        message: 'AI attendance tracking is disabled for this meeting.',
+        data: { enabled: false }
+      });
+    }
+
+    const isParticipant = meeting.participants.some((p) => String(p.userId) === String(myId));
+    if (!isParticipant) {
+      return res.status(403).json({
+        success: false,
+        message: 'You are not a participant of this meeting.'
+      });
+    }
+
+    const now = new Date();
+    let record = await MeetingAttendance.findOne({ meetingId: meeting._id, userId: myId });
+    if (!record) {
+      record = new MeetingAttendance({
+        meetingId: meeting._id,
+        userId: myId,
+        firstSeenAt: now,
+        lastHeartbeatAt: now
+      });
+    }
+
+    const deltaSeconds = record.lastHeartbeatAt
+      ? Math.min(120, Math.max(0, Math.round((now.getTime() - new Date(record.lastHeartbeatAt).getTime()) / 1000)))
+      : 0;
+
+    let checkStatus = 'ABSENT';
+    let faceDetected = false;
+    let identityMatched = null;
+    let similarity = 0;
+
+    if (cameraOff || !imageBase64) {
+      checkStatus = cameraOff ? 'CAMERA_OFF' : 'ABSENT';
+    } else {
+      const userWithFace = await User.findById(myId).select('name avatar faceProfile.status +faceProfile.descriptor');
+      const approvedDescriptor =
+        userWithFace?.faceProfile?.status === 'APPROVED' && Array.isArray(userWithFace?.faceProfile?.descriptor)
+          ? userWithFace.faceProfile.descriptor
+          : null;
+
+      const aiRes = await verifyMeetingFaceWithAI({
+        imageBase64,
+        referenceDescriptor: approvedDescriptor
+      });
+
+      faceDetected = Boolean(aiRes.faceDetected);
+      identityMatched = aiRes.identityMatched ?? null;
+      similarity = Number(aiRes.similarity || 0);
+      checkStatus = aiRes.status || (faceDetected ? 'PRESENT' : 'ABSENT');
+    }
+
+    record.status = checkStatus;
+    record.lastHeartbeatAt = now;
+
+    if (checkStatus === 'PRESENT') {
+      record.firstSeenAt = record.firstSeenAt || now;
+      record.lastSeenAt = now;
+      record.totalPresentSeconds = (record.totalPresentSeconds || 0) + deltaSeconds;
+      record.absentSince = null;
+      record.warningSentAt = null;
+      record.absenceAlertSentAt = null;
+      record.consecutiveMismatchCount = 0;
+    } else {
+      record.totalAbsentSeconds = (record.totalAbsentSeconds || 0) + deltaSeconds;
+      if (!record.absentSince) {
+        record.absentSince = now;
+      }
+
+      if (checkStatus === 'WRONG_PERSON') {
+        record.consecutiveMismatchCount = (record.consecutiveMismatchCount || 0) + 1;
+        const canAlertMismatch =
+          !record.lastMismatchAlertAt ||
+          now.getTime() - new Date(record.lastMismatchAlertAt).getTime() >= 3 * 60 * 1000;
+
+        if (record.consecutiveMismatchCount >= 2 && canAlertMismatch && String(meeting.hostId) !== String(myId)) {
+          record.lastMismatchAlertAt = now;
+          record.mismatchAlertsCount = (record.mismatchAlertsCount || 0) + 1;
+
+          const mismatchPayload = {
+            meetingId: String(meeting._id),
+            meetingTitle: meeting.title,
+            alertType: 'IDENTITY_MISMATCH',
+            user: {
+              _id: req.user._id,
+              name: req.user.name,
+              avatar: req.user.avatar || ''
+            },
+            similarity,
+            timestamp: now.toISOString(),
+            message: `AI phát hiện khuôn mặt trước camera của ${req.user.name} không khớp với hồ sơ đã duyệt (độ khớp ${(similarity * 100).toFixed(0)}%).`
+          };
+
+          emitToUser(meeting.hostId, 'meeting:attendance_alert', mismatchPayload);
+
+          const notification = new Notification({
+            userId: meeting.hostId,
+            title: `Cảnh báo sai khuôn mặt: ${meeting.title}`,
+            message: mismatchPayload.message,
+            type: 'MEETING_ATTENDANCE_ALERT',
+            metadata: {
+              meetingId: meeting._id,
+              memberId: myId,
+              alertType: 'IDENTITY_MISMATCH',
+              similarity
+            }
+          });
+          await notification.save();
+          await clearUserCache('notifications', meeting.hostId);
+          await emitNewNotification(meeting.hostId, notification);
+        }
+      } else {
+        record.consecutiveMismatchCount = 0;
+      }
+    }
+
+    // Keep last 50 check logs
+    record.checkLogs.push({
+      checkedAt: now,
+      status: checkStatus,
+      faceDetected,
+      identityMatched,
+      similarity,
+      cameraOff: Boolean(cameraOff)
+    });
+    if (record.checkLogs.length > 50) {
+      record.checkLogs = record.checkLogs.slice(-50);
+    }
+
+    const thresholdOutcome = await evaluateAbsenceThresholds({
+      meeting,
+      record,
+      memberUser: req.user,
+      now
+    });
+
+    await record.save();
+
+    const liveUpdate = {
+      meetingId: String(meeting._id),
+      userId: String(myId),
+      userName: req.user.name,
+      status: record.status,
+      faceDetected,
+      identityMatched,
+      similarity,
+      absentSince: record.absentSince,
+      absentMinutes: thresholdOutcome.absentMinutes || 0,
+      totalPresentSeconds: record.totalPresentSeconds,
+      totalAbsentSeconds: record.totalAbsentSeconds,
+      checkedAt: now.toISOString()
+    };
+
+    emitToUsers([String(meeting.hostId), String(myId)], 'meeting:attendance_updated', liveUpdate);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Attendance heartbeat processed.',
+      data: liveUpdate
+    });
+  } catch (error) {
+    console.error('Submit attendance heartbeat error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while processing attendance heartbeat.',
+      error: error.message
+    });
+  }
+};
+
+// GET /meetings/:id/attendance (Host sees full attendance table + faceRoster; Member sees own record)
+exports.getMeetingAttendance = async (req, res) => {
+  try {
+    const myId = req.user._id;
+    const { id } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid meeting ID.' });
+    }
+
+    const meeting = await Meeting.findById(id);
+    if (!meeting) {
+      return res.status(404).json({ success: false, message: 'Meeting not found.' });
+    }
+
+    const isHost = String(meeting.hostId) === String(myId);
+    const isParticipant = meeting.participants.some((p) => String(p.userId) === String(myId));
+    if (!isHost && !isParticipant) {
+      return res.status(403).json({
+        success: false,
+        message: 'You are not a participant of this meeting.'
+      });
+    }
+
+    const filter = isHost
+      ? { meetingId: meeting._id }
+      : { meetingId: meeting._id, userId: myId };
+
+    const records = await MeetingAttendance.find(filter)
+      .populate('userId', '_id name email avatar faceProfile.status faceProfile.facePhotoUrl')
+      .sort({ updatedAt: -1 });
+
+    const now = Date.now();
+    const formattedRecords = records.map((r) => {
+      const totalSec = (r.totalPresentSeconds || 0) + (r.totalAbsentSeconds || 0);
+      const attendanceRate =
+        r.finalAttendanceRate !== null && r.finalAttendanceRate !== undefined
+          ? r.finalAttendanceRate
+          : totalSec > 0
+            ? Math.round(((r.totalPresentSeconds || 0) / totalSec) * 100)
+            : r.status === 'PRESENT'
+              ? 100
+              : 0;
+      const currentAbsentMinutes = r.absentSince
+        ? Math.floor(Math.max(0, now - new Date(r.absentSince).getTime()) / 60000)
+        : 0;
+
+      return {
+        _id: r._id,
+        user: r.userId,
+        status: r.status,
+        firstSeenAt: r.firstSeenAt,
+        lastSeenAt: r.lastSeenAt,
+        lastHeartbeatAt: r.lastHeartbeatAt,
+        absentSince: r.absentSince,
+        currentAbsentMinutes,
+        totalPresentSeconds: r.totalPresentSeconds,
+        totalAbsentSeconds: r.totalAbsentSeconds,
+        attendanceRate,
+        finalStatus: r.finalStatus,
+        absenceAlertsCount: r.absenceAlertsCount,
+        mismatchAlertsCount: r.mismatchAlertsCount,
+        recentLogs: (r.checkLogs || []).slice(-10)
+      };
+    });
+
+    const faceRoster = isHost ? await buildMeetingFaceRoster(meeting) : [];
+
+    return res.status(200).json({
+      success: true,
+      message: 'Meeting attendance retrieved successfully.',
+      data: {
+        meetingId: String(meeting._id),
+        status: meeting.status,
+        attendanceSettings: meeting.attendanceSettings,
+        isHost,
+        faceRoster,
+        records: formattedRecords,
+        summary: {
+          totalTracked: formattedRecords.length,
+          presentCount: formattedRecords.filter((r) => r.status === 'PRESENT').length,
+          absentCount: formattedRecords.filter((r) => ['ABSENT', 'CAMERA_OFF', 'WRONG_PERSON'].includes(r.status)).length,
+          totalAlerts: formattedRecords.reduce((acc, r) => acc + (r.absenceAlertsCount || 0) + (r.mismatchAlertsCount || 0), 0)
+        }
+      }
+    });
+  } catch (error) {
+    console.error('Get meeting attendance error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while retrieving meeting attendance.',
+      error: error.message
+    });
+  }
+};
+
+// PATCH /meetings/:id/attendance/settings (Host toggles AI attendance, threshold minutes, requireApprovedFace)
+exports.updateAttendanceSettings = async (req, res) => {
+  try {
+    const myId = req.user._id;
+    const { id } = req.params;
+    const { enabled, absenceThresholdMinutes, requireApprovedFace } = req.body || {};
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid meeting ID.' });
+    }
+
+    const meeting = await Meeting.findById(id);
+    if (!meeting) {
+      return res.status(404).json({ success: false, message: 'Meeting not found.' });
+    }
+
+    if (String(meeting.hostId) !== String(myId)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only the meeting host can update attendance settings.'
+      });
+    }
+
+    if (!meeting.attendanceSettings) {
+      meeting.attendanceSettings = {};
+    }
+
+    if (typeof enabled === 'boolean') {
+      meeting.attendanceSettings.enabled = enabled;
+    }
+    if (absenceThresholdMinutes !== undefined) {
+      const mins = Number(absenceThresholdMinutes);
+      if (!Number.isFinite(mins) || mins < 1 || mins > 60) {
+        return res.status(400).json({
+          success: false,
+          message: 'absenceThresholdMinutes must be between 1 and 60.'
+        });
+      }
+      meeting.attendanceSettings.absenceThresholdMinutes = Math.round(mins);
+    }
+    if (typeof requireApprovedFace === 'boolean') {
+      meeting.attendanceSettings.requireApprovedFace = requireApprovedFace;
+    }
+
+    await meeting.save();
+
+    const allParticipantIds = meeting.participants.map((p) => String(p.userId));
+    emitToUsers(allParticipantIds, 'meeting:attendance_settings_updated', {
+      meetingId: String(meeting._id),
+      attendanceSettings: meeting.attendanceSettings
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Attendance settings updated successfully.',
+      data: meeting.attendanceSettings
+    });
+  } catch (error) {
+    console.error('Update attendance settings error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error while updating attendance settings.',
       error: error.message
     });
   }

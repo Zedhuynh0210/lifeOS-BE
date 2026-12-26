@@ -5,6 +5,9 @@ const Notification = require('../models/Notification');
 const Habit = require('../models/Habit');
 const HabitLog = require('../models/HabitLog');
 const Subscription = require('../models/Subscription');
+const Meeting = require('../models/Meeting');
+const MeetingAttendance = require('../models/MeetingAttendance');
+const { evaluateAbsenceThresholds } = require('../controllers/meetingControllers');
 const { sendEmail } = require('./email');
 const { clearUserCache } = require('./cache');
 const { emitToUser, emitUnreadCount, emitNewNotification, emitTaskDeadlines, checkAndEmitSubscriptionStatus } = require('./socket');
@@ -166,7 +169,7 @@ const checkAndNotifyUncompletedHabits = async () => {
   try {
     console.log('[Scheduler]: Starting automatic uncompleted habits check...');
     const now = new Date();
-    
+
     // Normalize today's date to 00:00:00 local time
     const todayLocal = new Date(now);
     todayLocal.setHours(0, 0, 0, 0);
@@ -422,6 +425,61 @@ const keepAiServiceAlive = async () => {
   }
 };
 
+// Phase 5: Scan ongoing meetings every 1 minute for stale/absent members exceeding absence threshold
+const checkOngoingMeetingAttendance = async () => {
+  try {
+    const ongoingMeetings = await Meeting.find({
+      status: 'ONGOING',
+      'attendanceSettings.enabled': { $ne: false }
+    });
+
+    if (ongoingMeetings.length === 0) return;
+
+    const now = new Date();
+    const staleMs = 2 * 60 * 1000; // If no heartbeat for 2 minutes, treat as absent
+
+    for (const meeting of ongoingMeetings) {
+      const records = await MeetingAttendance.find({
+        meetingId: meeting._id,
+        status: { $ne: 'LEFT' }
+      }).populate('userId', '_id name avatar');
+
+      for (const rec of records) {
+        const memberId = rec.userId?._id || rec.userId;
+        if (String(memberId) === String(meeting.hostId)) continue;
+
+        let dirty = false;
+        const lastBeatMs = rec.lastHeartbeatAt ? new Date(rec.lastHeartbeatAt).getTime() : 0;
+        const isStale = lastBeatMs > 0 && now.getTime() - lastBeatMs >= staleMs;
+
+        if (isStale && rec.status === 'PRESENT') {
+          rec.status = 'ABSENT';
+          rec.absentSince = rec.absentSince || new Date(lastBeatMs + staleMs);
+          dirty = true;
+        }
+
+        if (rec.absentSince) {
+          const outcome = await evaluateAbsenceThresholds({
+            meeting,
+            record: rec,
+            memberUser: rec.userId,
+            now
+          });
+          if (outcome.warningSent || outcome.alertSent) {
+            dirty = true;
+          }
+        }
+
+        if (dirty) {
+          await rec.save();
+        }
+      }
+    }
+  } catch (err) {
+    console.error('[Scheduler]: Error in meeting attendance scanner:', err.message);
+  }
+};
+
 // Schedule job to run in Vietnam Time
 const startScheduler = () => {
   // 1. Deadline checker: daily at 8:00 AM
@@ -458,6 +516,13 @@ const startScheduler = () => {
   }, {
     timezone: 'Asia/Ho_Chi_Minh'
   });
+
+  // 6. Phase 5 Ongoing Meeting AI Attendance 10-minute absence scanner: every 1 minute
+  cron.schedule('* * * * *', async () => {
+    await checkOngoingMeetingAttendance();
+  }, {
+    timezone: 'Asia/Ho_Chi_Minh'
+  });
 };
 
 module.exports = {
@@ -466,5 +531,6 @@ module.exports = {
   recalculateAllHabitStreaks,
   checkAndNotifyUncompletedHabits,
   checkAndNotifySubscriptions,
-  keepAiServiceAlive
+  keepAiServiceAlive,
+  checkOngoingMeetingAttendance
 };

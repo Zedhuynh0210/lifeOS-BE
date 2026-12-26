@@ -6,13 +6,18 @@ LifeOS Python AI Service (FastAPI)
 
 import os
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import List, Optional
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from services.task_analyzer import analyze_meeting_task, load_or_train_models, reload_models
+from services.face_attendance import (
+    extract_face_descriptor,
+    is_face_service_ready,
+    verify_face_frame
+)
 
 load_dotenv()
 
@@ -53,7 +58,48 @@ def health_check():
     return {
         "status": "ok",
         "service": "lifeos-ai-service",
-        "geminiConfigured": bool(os.getenv("GEMINI_API_KEY", "").strip())
+        "geminiConfigured": bool(os.getenv("GEMINI_API_KEY", "").strip()),
+        "faceServiceReady": is_face_service_ready()
+    }
+
+
+class ExtractFaceRequest(BaseModel):
+    imageBase64: str = Field(..., min_length=20)
+
+
+class VerifyFaceRequest(BaseModel):
+    imageBase64: str = Field(..., min_length=20)
+    referenceDescriptor: Optional[List[float]] = None
+    threshold: Optional[float] = 0.78
+
+
+@app.post("/ai/face/extract")
+async def extract_face_endpoint(
+    body: ExtractFaceRequest,
+    x_ai_service_key: Optional[str] = Header(default=None)
+):
+    verify_service_key(x_ai_service_key)
+    result = extract_face_descriptor(body.imageBase64)
+    return {
+        "success": True,
+        "data": result
+    }
+
+
+@app.post("/ai/face/verify")
+async def verify_face_endpoint(
+    body: VerifyFaceRequest,
+    x_ai_service_key: Optional[str] = Header(default=None)
+):
+    verify_service_key(x_ai_service_key)
+    result = verify_face_frame(
+        image_base64=body.imageBase64,
+        reference_descriptor=body.referenceDescriptor,
+        threshold=float(body.threshold or 0.78)
+    )
+    return {
+        "success": True,
+        "data": result
     }
 
 

@@ -33,7 +33,10 @@ const notificationSchema = new mongoose.Schema({
       'PAYMENT',
       'MEETING_INVITE',
       'MEETING_UPDATE',
-      'MEETING_TASK'
+      'MEETING_TASK',
+      'MEETING_ATTENDANCE_ALERT',
+      'FACE_PROFILE_UPDATE',
+      'FACE_CHANGE_REQUEST'
     ],
     default: 'GENERAL'
   },
