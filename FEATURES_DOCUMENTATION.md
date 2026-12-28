@@ -56,7 +56,7 @@ LifeOS gồm 2 dịch vụ phối hợp chặt chẽ:
   - `POST /users/logout` thu hồi token hiện tại hoặc toàn bộ thiết bị (`allDevices: true`).
 
 ### 2.3. Hồ sơ cá nhân & Hồ sơ Khuôn mặt Anti-Cheat (Phase 5)
-- `GET /users/profile`, `PUT /users/profile` (upload avatar lên Cloudinary).
+- `GET /users/profile`, `PUT /users/profile` (upload avatar lên Cloudinary). Trả về `hasPassword` để FE chọn hiện "Đặt mật khẩu" hay "Đổi mật khẩu".
 - **Đăng ký khuôn mặt chống gian lận:**
   - `GET /users/face-profile`: xem trạng thái (`NONE` / `PENDING` / `APPROVED` / `REJECTED`), `canChangeFace`.
   - `POST /users/face-profile`: chụp ảnh/upload ảnh chân dung → Python AI trích xuất vector 256 chiều → lưu ảnh Cloudinary → chờ Admin duyệt (`PENDING`). Khi đã `APPROVED`, hồ sơ mặt **khóa cứng** (`403 FACE_CHANGE_LOCKED`).

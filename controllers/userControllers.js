@@ -529,6 +529,7 @@ exports.resetPassword = async (req, res) => {
 exports.getProfile = async (req, res) => {
   try {
     // req.user has already been populated by authenticateToken middleware (excluding password)
+    const hasPassword = Boolean(await User.exists({ _id: req.user._id, password: { $nin: [null, ''] } }));
     const profileResponse = {
       _id: req.user._id,
       name: req.user.name,
@@ -539,6 +540,7 @@ exports.getProfile = async (req, res) => {
       role: req.user.role,
       settings: req.user.settings,
       isVerified: req.user.isVerified,
+      hasPassword,
       createdAt: req.user.createdAt,
       updatedAt: req.user.updatedAt
     };
@@ -658,6 +660,7 @@ exports.updateProfile = async (req, res) => {
       role: user.role,
       settings: user.settings,
       isVerified: user.isVerified,
+      hasPassword: Boolean(user.password),
       createdAt: user.createdAt,
       updatedAt: user.updatedAt
     };
@@ -821,6 +824,7 @@ exports.loginGoogle = async (req, res) => {
         success: true,
         message: 'Google login successful.',
         isVerified: true,
+        hasPassword: Boolean(user.password),
         token,
         refreshToken,
         expiresIn

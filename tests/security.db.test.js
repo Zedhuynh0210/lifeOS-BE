@@ -39,14 +39,14 @@ test('Security behaviour against MongoDB', { skip: uri ? false : 'TEST_MONGODB_U
   });
   await Promise.all([User.init(), HabitLog.init(), MeetingAttendance.init(), Subscription.init()]);
 
-  const call = async (handler, body) => {
+  const call = async (handler, body, user) => {
     const res = { statusCode: 200, headers: {} };
     res.status = (code) => { res.statusCode = code; return res; };
     res.json = (data) => { res.body = data; return res; };
     res.set = (key, value) => { res.headers[key] = value; return res; };
     res.cookie = () => res;
     res.clearCookie = () => res;
-    await handler({ body, headers: {}, cookies: {}, get: () => undefined }, res);
+    await handler({ body, user, headers: {}, cookies: {}, get: () => undefined }, res);
     return res;
   };
   const codes = (results) => results.reduce((acc, r) => {
@@ -136,11 +136,28 @@ test('Security behaviour against MongoDB', { skip: uri ? false : 'TEST_MONGODB_U
       assert.equal(victim.googleId, 'g-1');
       assert.equal(victim.password, undefined);
       assert.equal(victim.otpCode, null);
+
+      // hasPassword tells the frontend whether to offer "Set password" or "Change password"
+      assert.equal(login.body.hasPassword, false);
+      const profile = async () => {
+        const user = await User.findById(victim._id).select('-password');
+        const { body } = await call(controllers.getProfile, {}, user);
+        assert.equal('password' in body.data, false);
+        return body.data.hasPassword;
+      };
+      assert.equal(await profile(), false);
       const attack = await call(controllers.login, { email: google.email, password: 'attacker1' });
       assert.ok(attack.statusCode >= 400 && attack.statusCode < 500, `got ${attack.statusCode}`);
 
+      assert.equal((await call(controllers.setPassword, { password: 'mine1234', confirmPassword: 'mine1234' }, victim)).statusCode, 200);
+      assert.equal(await profile(), true);
+      const updated = await call(controllers.updateProfile, { name: 'V2' }, victim);
+      assert.equal(updated.body.data.hasPassword, true);
+
       Object.assign(google, { sub: 'g-2', email: 'reset@example.com' });
-      assert.equal((await call(controllers.loginGoogle, { idToken: 'stub' })).statusCode, 200);
+      const verifiedLogin = await call(controllers.loginGoogle, { idToken: 'stub' });
+      assert.equal(verifiedLogin.statusCode, 200);
+      assert.equal(verifiedLogin.body.hasPassword, true);
       const verified = await User.findOne({ email: google.email });
       assert.equal(verified.googleId, 'g-2');
       assert.ok(await bcrypt.compare('new12345', verified.password));

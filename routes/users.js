@@ -46,6 +46,9 @@ const upload = require('../middleware/upload');
  *         phone:
  *           type: string
  *           description: The phone number of the user
+ *         hasPassword:
+ *           type: boolean
+ *           description: Whether the account has a password (false for Google-only accounts)
  *         isVerified:
  *           type: boolean
  *           description: True if the user has verified their email address
@@ -654,6 +657,10 @@ router.put('/change-password', authenticateToken, userController.changePassword)
  *                 message:
  *                   type: string
  *                   example: Google login successful.
+ *                 hasPassword:
+ *                   type: boolean
+ *                   description: Whether the account has a password (only returned when tokens are issued)
+ *                   example: false
  *                 token:
  *                   type: string
  *                   description: Short-lived JWT Access Token (expires in 15 minutes)
