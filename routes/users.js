@@ -107,6 +107,7 @@ const upload = require('../middleware/upload');
  *               password:
  *                 type: string
  *                 format: password
+ *                 minLength: 6
  *                 example: securePassword123
  *               confirmPassword:
  *                 type: string
@@ -443,6 +444,7 @@ router.post('/forgot-password', userController.forgotPassword);
  *               newPassword:
  *                 type: string
  *                 format: password
+ *                 minLength: 6
  *                 example: newSecurePassword123
  *     responses:
  *       200:
@@ -594,6 +596,7 @@ router.put('/profile', authenticateToken, (req, res, next) => {
  *               newPassword:
  *                 type: string
  *                 format: password
+ *                 minLength: 6
  *                 description: The new password to set
  *                 example: NewSecurePassword123!
  *               confirmNewPassword:
@@ -701,6 +704,7 @@ router.post('/google-login', userController.loginGoogle);
  *               password:
  *                 type: string
  *                 format: password
+ *                 minLength: 6
  *                 description: The new password to set for the account
  *                 example: NewSecurePassword123!
  *               confirmPassword:

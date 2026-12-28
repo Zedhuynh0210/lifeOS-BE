@@ -113,7 +113,7 @@ const uploadIcon = require('../middleware/uploadIcon');
  *                 example: DAILY
  *               targetCount:
  *                 type: integer
- *                 description: Goal count for completions
+ *                 description: Goal count for completions (at most 7 for WEEKLY habits)
  *                 example: 1
  *     responses:
  *       201:
@@ -407,7 +407,7 @@ router.get('/:id', authenticateToken, habitController.getHabitById);
  *                 description: Updated frequency
  *               targetCount:
  *                 type: integer
- *                 description: Updated target count
+ *                 description: Updated target count (at most 7 for WEEKLY habits)
  *               currentStreak:
  *                 type: integer
  *                 description: Updated current streak count

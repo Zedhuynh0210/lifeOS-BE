@@ -33,6 +33,16 @@ const sendOtpRateLimited = (res, retryAfterSeconds) => {
   });
 };
 
+const MIN_PASSWORD_LENGTH = 6;
+
+const isPasswordTooShort = (password) => typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH;
+
+const sendPasswordTooShort = (res) => res.status(400).json({
+  success: false,
+  code: 'PASSWORD_TOO_SHORT',
+  message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`
+});
+
 const sendOtpCheckFailure = (res, { status, remainingAttempts }) => {
   if (status === 'MAX_ATTEMPTS') {
     return res.status(429).json({
@@ -187,6 +197,8 @@ exports.register = async (req, res) => {
         message: 'Password and confirm password do not match.'
       });
     }
+
+    if (isPasswordTooShort(password)) return sendPasswordTooShort(res);
 
     // Check if user already exists
     let user = await User.findOne({ email });
@@ -488,6 +500,8 @@ exports.resetPassword = async (req, res) => {
       });
     }
 
+    if (isPasswordTooShort(newPassword)) return sendPasswordTooShort(res);
+
     const user = await User.findOne({ email });
     if (!user) {
       return res.status(404).json({
@@ -700,6 +714,8 @@ exports.changePassword = async (req, res) => {
       });
     }
 
+    if (isPasswordTooShort(newPassword)) return sendPasswordTooShort(res);
+
     // Find user by ID (need password field)
     const user = await User.findById(req.user._id);
     if (!user) {
@@ -880,6 +896,8 @@ exports.setPassword = async (req, res) => {
         message: 'Password and confirm password do not match.'
       });
     }
+
+    if (isPasswordTooShort(password)) return sendPasswordTooShort(res);
 
     const user = await User.findById(req.user._id);
     if (!user) {

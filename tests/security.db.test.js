@@ -166,6 +166,53 @@ test('Security behaviour against MongoDB', { skip: uri ? false : 'TEST_MONGODB_U
     }
   });
 
+  await t.test('passwords shorter than 6 characters are rejected everywhere, without using an OTP attempt', async () => {
+    const email = 'reset@example.com';
+    const user = await User.findOneAndUpdate(
+      { email },
+      { resetPasswordOtpCode: '123456', resetPasswordOtpExpiresAt: new Date(Date.now() + 60000), resetPasswordOtpAttempts: 0 }
+    );
+    const pw = '12345';
+    const results = [
+      await call(controllers.register, { name: 'S', email: 'short@example.com', password: pw, confirmPassword: pw }),
+      await call(controllers.resetPassword, { email, otp: '123456', newPassword: pw }),
+      await call(controllers.changePassword, { currentPassword: 'new12345', newPassword: pw, confirmNewPassword: pw }, user),
+      await call(controllers.setPassword, { password: pw, confirmPassword: pw }, user)
+    ];
+    assert.deepEqual(codes(results), { PASSWORD_TOO_SHORT: 4 });
+    assert.equal(await User.countDocuments({ email: 'short@example.com' }), 0);
+    const after = await User.findOne({ email });
+    assert.equal(after.resetPasswordOtpAttempts, 0);
+    assert.ok(await bcrypt.compare('new12345', after.password));
+    const changed = await call(controllers.changePassword, { currentPassword: 'new12345', newPassword: '123456', confirmNewPassword: '123456' }, user);
+    assert.equal(changed.statusCode, 200);
+  });
+
+  await t.test('weekly habits cannot target more than 7, older ones stay editable', async () => {
+    const habits = require('../controllers/habitControllers');
+    const user = { _id: new mongoose.Types.ObjectId() };
+    const update = async (habit, body) => {
+      const res = await call((req, r) => habits.updateHabit({ ...req, params: { id: String(habit._id) } }, r), body, user);
+      return res.statusCode;
+    };
+    const created = await call(
+      (req, res) => habits.createHabit({ ...req, file: { path: 'does-not-exist' } }, res),
+      { name: 'W', frequency: 'WEEKLY', targetCount: '8' },
+      user
+    );
+    assert.equal(created.statusCode, 400);
+    assert.match(created.body.message, /at most 7/);
+
+    const old = await Habit.create({ userId: user._id, name: 'Old', frequency: 'WEEKLY', targetCount: 10 });
+    assert.equal(await update(old, { name: 'Renamed', frequency: 'WEEKLY', targetCount: '10' }), 200);
+    assert.equal(await update(old, { targetCount: '9' }), 400);
+    assert.equal(await update(old, { targetCount: '7' }), 200);
+
+    const daily = await Habit.create({ userId: user._id, name: 'Water', frequency: 'DAILY', targetCount: 8 });
+    assert.equal(await update(daily, { targetCount: '10' }), 200);
+    assert.equal(await update(daily, { frequency: 'WEEKLY' }), 400);
+  });
+
   await t.test('attendance scan: no alert when the host plan lacks the feature, alert when it has it', async () => {
     const setup = async (tier) => {
       const hostId = new mongoose.Types.ObjectId();

@@ -6,6 +6,10 @@ const { cloudinary, isCloudinaryConfigured } = require('../config/cloudinary');
 const { getCache, setCache, clearUserCache, buildListKey } = require('../utils/cache');
 const { checkResourceLimit } = require('../middleware/subscription');
 
+// Weekly habits accept one check-in per day, so a target above 7 could never be reached
+const MAX_WEEKLY_TARGET = 7;
+const WEEKLY_TARGET_MESSAGE = `Weekly habits can have a target of at most ${MAX_WEEKLY_TARGET} times per week.`;
+
 // Create a new habit
 exports.createHabit = async (req, res) => {
   try {
@@ -84,6 +88,16 @@ exports.createHabit = async (req, res) => {
         });
       }
       parsedTargetCount = parsed;
+    }
+
+    if (normalizedFrequency === 'WEEKLY' && parsedTargetCount > MAX_WEEKLY_TARGET) {
+      if (req.file && fs.existsSync(req.file.path)) {
+        fs.unlinkSync(req.file.path);
+      }
+      return res.status(400).json({
+        success: false,
+        message: WEEKLY_TARGET_MESSAGE
+      });
     }
 
     // Process icon file upload
@@ -348,6 +362,21 @@ exports.updateHabit = async (req, res) => {
         });
       }
       habit.targetCount = parsed;
+    }
+
+    // Only checked when one of them changes, so older habits above the limit can still be edited
+    if (
+      habit.frequency === 'WEEKLY'
+      && habit.targetCount > MAX_WEEKLY_TARGET
+      && (habit.isModified('frequency') || habit.isModified('targetCount'))
+    ) {
+      if (req.file && fs.existsSync(req.file.path)) {
+        fs.unlinkSync(req.file.path);
+      }
+      return res.status(400).json({
+        success: false,
+        message: WEEKLY_TARGET_MESSAGE
+      });
     }
 
     // Update currentStreak if provided
