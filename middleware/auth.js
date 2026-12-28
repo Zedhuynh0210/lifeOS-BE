@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { getJwtSecret } = require('../config/jwt');
 
 // Middleware to authenticate JWT Bearer Token
 const authenticateToken = async (req, res, next) => {
@@ -15,7 +16,7 @@ const authenticateToken = async (req, res, next) => {
     }
 
     // Verify token
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'super_secret_key_lifeos_2026');
+    const decoded = jwt.verify(token, getJwtSecret());
 
     if (decoded.type === 'refresh') {
       return res.status(401).json({

@@ -8,6 +8,7 @@ const Subscription = require('../models/Subscription');
 const Meeting = require('../models/Meeting');
 const MeetingAttendance = require('../models/MeetingAttendance');
 const { evaluateAbsenceThresholds } = require('../controllers/meetingControllers');
+const { getUserEntitlements } = require('../middleware/subscription');
 const { sendEmail } = require('./email');
 const { clearUserCache } = require('./cache');
 const { emitToUser, emitUnreadCount, emitNewNotification, emitTaskDeadlines, checkAndEmitSubscriptionStatus } = require('./socket');
@@ -439,6 +440,17 @@ const checkOngoingMeetingAttendance = async () => {
     const staleMs = 2 * 60 * 1000; // If no heartbeat for 2 minutes, treat as absent
 
     for (const meeting of ongoingMeetings) {
+      // Heartbeats are rejected while the host's plan lacks face attendance, so missing
+      // heartbeats say nothing about absence. Restart the clock instead of raising alerts.
+      const hostEntitlements = await getUserEntitlements(meeting.hostId);
+      if (!hostEntitlements?.features?.canUseFaceAttendance) {
+        await MeetingAttendance.updateMany(
+          { meetingId: meeting._id, status: { $ne: 'LEFT' }, lastHeartbeatAt: { $ne: null } },
+          { $set: { lastHeartbeatAt: now, absentSince: null, warningSentAt: null, absenceAlertSentAt: null } }
+        );
+        continue;
+      }
+
       const records = await MeetingAttendance.find({
         meetingId: meeting._id,
         status: { $ne: 'LEFT' }

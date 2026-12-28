@@ -9,6 +9,7 @@ const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const Subscription = require('../models/Subscription');
 const { clearUserCache } = require('./cache');
+const { getJwtSecret } = require('../config/jwt');
 
 let io = null;
 // Map<userIdString, Set<socketId>> for multi-tab/multi-device online presence
@@ -383,7 +384,7 @@ function initSocket(httpServer, corsOptions = {}) {
 
       const decoded = jwt.verify(
         token,
-        process.env.JWT_SECRET || 'super_secret_key_lifeos_2026'
+        getJwtSecret()
       );
 
       if (decoded.type === 'refresh') {

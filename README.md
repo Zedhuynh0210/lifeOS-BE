@@ -141,6 +141,8 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ```env
 PORT=5000
 MONGODB_URI=mongodb+srv://<user>:<pass>@<cluster>/lifeos
+# Bắt buộc: chuỗi ngẫu nhiên >= 32 ký tự, thiếu thì server không khởi động
+# Tạo bằng: node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 JWT_SECRET=your_jwt_secret
 JWT_REFRESH_SECRET=your_jwt_refresh_secret
 GOOGLE_CLIENT_ID=your_google_client_id
@@ -180,11 +182,18 @@ AI_SERVICE_KEY=lifeos_ai_secret_2026
 ## ✅ Kiểm Thử & Kiểm Tra Chất Lượng
 
 ```powershell
-# Kiểm tra cú pháp toàn bộ 66 file JS + validate Swagger OpenAPI (117 paths)
+# Kiểm tra cú pháp toàn bộ 71 file JS + validate Swagger OpenAPI (117 paths)
 npm run check
 
 # Chạy bộ smoke test (models, controllers, cache, Socket.IO, auth middleware)
 npm test
+
+# Chạy thêm test bảo mật cần MongoDB (dùng database tạm, tự xóa sau khi chạy)
+$env:TEST_MONGODB_URI="mongodb://127.0.0.1:27017"; npm test
+
+# Chuyển checkinDate cũ (00:00 UTC) sang 00:00 giờ Việt Nam: mặc định chỉ chạy thử
+node scripts/migrateHabitLogDates.js
+node scripts/migrateHabitLogDates.js --apply   # sao lưu vào logs/ rồi ghi vào DB
 ```
 
 ---

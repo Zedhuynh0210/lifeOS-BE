@@ -5,6 +5,8 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const { sendEmail } = require('../utils/email');
+const { getJwtSecret } = require('../config/jwt');
+const { buildInitialVerifyOtp, issueOtp, checkOtp, consumeOtp } = require('../utils/otp');
 const { cloudinary, isCloudinaryConfigured } = require('../config/cloudinary');
 const { clearUserCache } = require('../utils/cache');
 const { emitToUser, emitNewNotification } = require('../utils/socket');
@@ -13,16 +15,46 @@ const fs = require('fs');
 const { OAuth2Client } = require('google-auth-library');
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
-const JWT_ACCESS_SECRET = process.env.JWT_SECRET || 'super_secret_key_lifeos_2026';
+const JWT_ACCESS_SECRET = getJwtSecret();
 const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || `${JWT_ACCESS_SECRET}_refresh`;
 const ACCESS_TOKEN_EXPIRES_IN = '15m';
 const ACCESS_TOKEN_EXPIRES_SECONDS = 15 * 60; // 900 seconds (15 minutes max)
 const REFRESH_TOKEN_EXPIRES_IN = process.env.JWT_REFRESH_EXPIRES_IN || '7d';
 const REFRESH_TOKEN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const MAX_ACTIVE_SESSIONS = 10;
-const MAX_OTP_ATTEMPTS = 5;
 
-const generateSecureOtp = () => String(crypto.randomInt(100000, 1000000));
+const sendOtpRateLimited = (res, retryAfterSeconds) => {
+  res.set('Retry-After', String(retryAfterSeconds));
+  return res.status(429).json({
+    success: false,
+    code: 'OTP_RATE_LIMITED',
+    retryAfterSeconds,
+    message: `Too many verification code requests. Please try again in ${retryAfterSeconds} second(s).`
+  });
+};
+
+const sendOtpCheckFailure = (res, { status, remainingAttempts }) => {
+  if (status === 'MAX_ATTEMPTS') {
+    return res.status(429).json({
+      success: false,
+      code: 'OTP_MAX_ATTEMPTS',
+      message: 'Too many failed OTP attempts. This code has been invalidated; please request a new one.'
+    });
+  }
+  if (status === 'INVALID') {
+    return res.status(400).json({
+      success: false,
+      code: 'INVALID_OTP',
+      remainingAttempts,
+      message: `Invalid OTP code. ${remainingAttempts} attempt(s) remaining.`
+    });
+  }
+  return res.status(400).json({
+    success: false,
+    code: 'OTP_EXPIRED',
+    message: 'Invalid or expired OTP code.'
+  });
+};
 
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
@@ -165,31 +197,30 @@ exports.register = async (req, res) => {
           message: 'A user with this email already exists.'
         });
       }
+    }
 
-      // If user exists but is not verified, update their info
-      user.name = name;
-      const salt = await bcrypt.genSalt(10);
-      user.password = await bcrypt.hash(password, salt);
+    const salt = await bcrypt.genSalt(10);
+    const hashedPassword = await bcrypt.hash(password, salt);
+    let otp;
+
+    if (user) {
+      // Unverified account: replace its info only together with a newly issued OTP
+      const issued = await issueOtp(user._id, 'verify', {
+        extraSet: { name, password: hashedPassword },
+        extraFilter: { isVerified: false }
+      });
+      if (!issued.ok) return sendOtpRateLimited(res, issued.retryAfterSeconds);
+      otp = issued.otp;
     } else {
-      // Create new user
-      const salt = await bcrypt.genSalt(10);
-      const hashedPassword = await bcrypt.hash(password, salt);
       user = new User({
         name,
         email,
-        password: hashedPassword
+        password: hashedPassword,
+        ...buildInitialVerifyOtp()
       });
+      await user.save();
+      otp = user.otpCode;
     }
-
-    // Generate cryptographically secure 6-digit OTP
-    const otp = generateSecureOtp();
-
-    // Save OTP and expiry on user (reset attempt counter)
-    user.otpCode = otp;
-    user.otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes expiry
-    user.otpAttempts = 0;
-
-    await user.save();
 
     // Send OTP in background (do not block API response)
     sendOtpEmail(email, otp).catch(err => console.error('Failed to send OTP email in background:', err));
@@ -236,44 +267,11 @@ exports.verifyEmail = async (req, res) => {
       });
     }
 
-    // Check if OTP exists and is not expired
-    if (!user.otpCode || !user.otpExpiresAt || user.otpExpiresAt < new Date()) {
-      return res.status(400).json({
-        success: false,
-        code: 'OTP_EXPIRED',
-        message: 'Invalid or expired OTP code.'
-      });
-    }
+    const check = await checkOtp(user._id, 'verify', otp);
+    if (check.status !== 'OK') return sendOtpCheckFailure(res, check);
 
-    if (String(user.otpCode) !== String(otp).trim()) {
-      user.otpAttempts = (user.otpAttempts || 0) + 1;
-      if (user.otpAttempts >= MAX_OTP_ATTEMPTS) {
-        user.otpCode = null;
-        user.otpExpiresAt = null;
-        user.otpAttempts = 0;
-        await user.save();
-        return res.status(429).json({
-          success: false,
-          code: 'OTP_MAX_ATTEMPTS',
-          message: 'Too many failed OTP attempts. This code has been invalidated; please request a new OTP.'
-        });
-      }
-      await user.save();
-      return res.status(400).json({
-        success: false,
-        code: 'INVALID_OTP',
-        remainingAttempts: MAX_OTP_ATTEMPTS - user.otpAttempts,
-        message: `Invalid OTP code. ${MAX_OTP_ATTEMPTS - user.otpAttempts} attempt(s) remaining.`
-      });
-    }
-
-    // Mark user as verified, clear OTP fields
-    user.isVerified = true;
-    user.otpCode = null;
-    user.otpExpiresAt = null;
-    user.otpAttempts = 0;
-
-    await user.save();
+    const verified = await consumeOtp(user._id, 'verify', check.code, { isVerified: true });
+    if (!verified) return sendOtpCheckFailure(res, { status: 'EXPIRED' });
 
     // Send welcome email notification in background (do not block API response)
     sendWelcomeEmail(user.email, user.name).catch(emailError => {
@@ -328,16 +326,11 @@ exports.resendOtp = async (req, res) => {
       });
     }
 
-    // Generate new OTP (reset attempt counter)
-    const otp = generateSecureOtp();
-    user.otpCode = otp;
-    user.otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-    user.otpAttempts = 0;
-
-    await user.save();
+    const issued = await issueOtp(user._id, 'verify');
+    if (!issued.ok) return sendOtpRateLimited(res, issued.retryAfterSeconds);
 
     // Send OTP in background (do not block API response)
-    sendOtpEmail(email, otp).catch(err => console.error('Failed to resend OTP email in background:', err));
+    sendOtpEmail(email, issued.otp).catch(err => console.error('Failed to resend OTP email in background:', err));
 
     return res.status(200).json({
       success: true,
@@ -462,16 +455,11 @@ exports.forgotPassword = async (req, res) => {
       });
     }
 
-    // Generate cryptographically secure 6-digit OTP (reset attempt counter)
-    const otp = generateSecureOtp();
-    user.resetPasswordOtpCode = otp;
-    user.resetPasswordOtpExpiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-    user.resetPasswordOtpAttempts = 0;
-
-    await user.save();
+    const issued = await issueOtp(user._id, 'reset');
+    if (!issued.ok) return sendOtpRateLimited(res, issued.retryAfterSeconds);
 
     // Send reset OTP in background (do not block API response)
-    sendResetPasswordEmail(email, otp).catch(err => console.error('Failed to send reset password email in background:', err));
+    sendResetPasswordEmail(email, issued.otp).catch(err => console.error('Failed to send reset password email in background:', err));
 
     return res.status(200).json({
       success: true,
@@ -508,56 +496,19 @@ exports.resetPassword = async (req, res) => {
       });
     }
 
-    // Verify OTP existence and expiry
-    if (!user.resetPasswordOtpCode || !user.resetPasswordOtpExpiresAt || user.resetPasswordOtpExpiresAt < new Date()) {
-      return res.status(400).json({
-        success: false,
-        code: 'OTP_EXPIRED',
-        message: 'Invalid or expired password reset OTP code.'
-      });
-    }
+    const check = await checkOtp(user._id, 'reset', otp);
+    if (check.status !== 'OK') return sendOtpCheckFailure(res, check);
 
-    if (String(user.resetPasswordOtpCode) !== String(otp).trim()) {
-      user.resetPasswordOtpAttempts = (user.resetPasswordOtpAttempts || 0) + 1;
-      if (user.resetPasswordOtpAttempts >= MAX_OTP_ATTEMPTS) {
-        user.resetPasswordOtpCode = null;
-        user.resetPasswordOtpExpiresAt = null;
-        user.resetPasswordOtpAttempts = 0;
-        await user.save();
-        return res.status(429).json({
-          success: false,
-          code: 'OTP_MAX_ATTEMPTS',
-          message: 'Too many failed OTP attempts. This reset code has been invalidated; please request a new one.'
-        });
-      }
-      await user.save();
-      return res.status(400).json({
-        success: false,
-        code: 'INVALID_OTP',
-        remainingAttempts: MAX_OTP_ATTEMPTS - user.resetPasswordOtpAttempts,
-        message: `Invalid password reset OTP code. ${MAX_OTP_ATTEMPTS - user.resetPasswordOtpAttempts} attempt(s) remaining.`
-      });
-    }
-
-    // Hash the new password
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(newPassword, salt);
 
-    // Update password, clear reset OTP fields
-    user.password = hashedPassword;
-    user.resetPasswordOtpCode = null;
-    user.resetPasswordOtpExpiresAt = null;
-    user.resetPasswordOtpAttempts = 0;
-
-    // Automatically verify user if not verified
-    if (!user.isVerified) {
-      user.isVerified = true;
-    }
-
-    // Revoke all existing refresh tokens on password reset
-    user.refreshTokens = [];
-
-    await user.save();
+    // The OTP proves email ownership, so verify the account and revoke all existing sessions
+    const updated = await consumeOtp(user._id, 'reset', check.code, {
+      password: hashedPassword,
+      isVerified: true,
+      refreshTokens: []
+    });
+    if (!updated) return sendOtpCheckFailure(res, { status: 'EXPIRED' });
 
     return res.status(200).json({
       success: true,
@@ -842,16 +793,27 @@ exports.loginGoogle = async (req, res) => {
     }
 
     if (user) {
-      // If user exists but googleId is not linked, link it
+      let needsSave = false;
       if (!user.googleId) {
         user.googleId = googleId;
-        // Automatically verify user if not verified (since Google email is verified)
-        if (!user.isVerified) {
-          user.isVerified = true;
-        }
+        needsSave = true;
+      }
+      if (!user.isVerified) {
+        // Nobody has proven ownership of this email until now, so any password on the
+        // account may have been planted by someone else: drop it with pending OTPs and sessions
+        user.isVerified = true;
+        user.password = undefined;
+        user.otpCode = null;
+        user.otpExpiresAt = null;
+        user.resetPasswordOtpCode = null;
+        user.resetPasswordOtpExpiresAt = null;
+        user.refreshTokens = [];
+        needsSave = true;
+      }
+      if (needsSave) {
         await user.save();
       }
-      
+
       // Generate access & refresh tokens for existing user
       const { token, refreshToken, expiresIn } = await issueAuthTokens(user._id, res);
 
@@ -864,24 +826,19 @@ exports.loginGoogle = async (req, res) => {
         expiresIn
       });
     } else {
-      // Generate cryptographically secure 6-digit OTP
-      const otp = generateSecureOtp();
-
       // Create new user (unverified, requires email verification)
       user = new User({
         name,
         email,
         googleId,
         avatar: picture || '',
-        otpAttempts: 0,
         isVerified: false,
-        otpCode: otp,
-        otpExpiresAt: new Date(Date.now() + 10 * 60 * 1000) // 10 minutes expiry
+        ...buildInitialVerifyOtp()
       });
       await user.save();
 
       // Send OTP in background (do not block API response)
-      sendOtpEmail(email, otp).catch(err => console.error('Failed to send Google registration OTP email in background:', err));
+      sendOtpEmail(email, user.otpCode).catch(err => console.error('Failed to send Google registration OTP email in background:', err));
 
       return res.status(200).json({
         success: true,

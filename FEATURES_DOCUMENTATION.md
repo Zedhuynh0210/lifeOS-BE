@@ -44,7 +44,9 @@ LifeOS gồm 2 dịch vụ phối hợp chặt chẽ:
 ### 2.1. Đăng ký, OTP & Bảo vệ chống dò mã
 - `POST /users/register`, `POST /users/verify-email`, `POST /users/resend-otp`, `POST /users/forgot-password`, `POST /users/reset-password`.
 - Mã OTP 6 số được sinh bằng `crypto.randomInt(100000, 1000000)`, hiệu lực 10 phút, gửi qua **Brevo REST API**.
-- **Chống brute-force OTP:** tối đa **5 lần nhập sai** (`MAX_OTP_ATTEMPTS = 5`); vượt quá 5 lần mã OTP tự động bị hủy và trả về `429 OTP_MAX_ATTEMPTS`.
+- **Chống brute-force OTP:** tối đa **5 lần nhập sai** (`MAX_OTP_ATTEMPTS = 5`); vượt quá 5 lần mã OTP tự động bị hủy và trả về `429 OTP_MAX_ATTEMPTS`. Lượt thử được trừ bằng lệnh atomic nên gửi song song cũng không vượt được giới hạn.
+- **Giới hạn gửi mã:** mỗi tài khoản 1 mã/60 giây và tối đa 5 mã/giờ cho từng loại (xác thực, đặt lại mật khẩu); vượt quá trả về `429 OTP_RATE_LIMITED` kèm `retryAfterSeconds`.
+- **Google login vào tài khoản chưa xác thực:** mật khẩu đặt trước đó bị xóa (chống chiếm tài khoản), người dùng đặt lại qua `PUT /users/set-password`.
 
 ### 2.2. Đăng nhập & Refresh Token Rotation
 - `POST /users/login`, `POST /users/google-login` (xác thực chặt chẽ qua `googleClient.verifyIdToken` + yêu cầu `email_verified === true`), `PUT /users/set-password`, `PUT /users/change-password`.
