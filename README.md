@@ -174,7 +174,8 @@ PAYOS_CHECKSUM_KEY=your_payos_checksum_key
 
 # Python AI Microservice
 AI_SERVICE_URL=http://localhost:8000
-AI_SERVICE_KEY=lifeos_ai_secret_2026
+# Bắt buộc nếu dùng AI service: chuỗi ngẫu nhiên, phải trùng với AI_SERVICE_KEY trong ai-service/.env
+AI_SERVICE_KEY=your_random_ai_service_key
 ```
 
 ---

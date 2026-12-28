@@ -28,6 +28,10 @@ py -3.12 -m venv .venv
 pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
+   Tạo `AI_SERVICE_KEY` bằng lệnh dưới đây rồi điền vào `.env` (bắt buộc, thiếu thì service không khởi động):
+```powershell
+node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+```
 3. Chạy huấn luyện model ML (mất ~2 giây):
 ```powershell
 python training/train_task_model.py
@@ -41,7 +45,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ## 3. Kết nối từ Node.js BE (`.env` ở thư mục gốc)
 ```env
 AI_SERVICE_URL=http://localhost:8000
-AI_SERVICE_KEY=lifeos_ai_secret_2026
+AI_SERVICE_KEY=<cùng giá trị với ai-service/.env>
 ```
 
 ## 4. Deploy lên Render (Web Service Python riêng)
@@ -50,7 +54,7 @@ AI_SERVICE_KEY=lifeos_ai_secret_2026
 - **Start Command:** `uvicorn main:app --host 0.0.0.0 --port $PORT`
 - **Environment Variables:**
   - `PYTHON_VERSION` = `3.12.8`
-  - `AI_SERVICE_KEY` = `lifeos_ai_secret_2026`
+  - `AI_SERVICE_KEY` = *(bắt buộc: chuỗi ngẫu nhiên, phải trùng với biến cùng tên trên service Node.js BE)*
   - `GEMINI_API_KEY` = *(key miễn phí từ Google AI Studio — tùy chọn)*
   - `GEMINI_MODEL` = `gemini-3.5-flash-lite`
 - Copy URL Render của Python AI Service dán vào biến `AI_SERVICE_URL` trên service Node.js BE.

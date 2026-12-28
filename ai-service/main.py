@@ -4,6 +4,7 @@ LifeOS Python AI Service (FastAPI)
 - Ready for Phase 5: AI Face Attendance (/ai/face/*)
 """
 
+import hmac
 import os
 from contextlib import asynccontextmanager
 from typing import List, Optional
@@ -21,9 +22,22 @@ from services.face_attendance import (
 
 load_dotenv()
 
+# Former sample value. It is public in the git history, so it must never be accepted.
+LEAKED_SAMPLE_KEY = "lifeos_ai_secret_2026"
+
+
+def get_service_key() -> str:
+    key = os.getenv("AI_SERVICE_KEY", "").strip()
+    if not key:
+        raise RuntimeError("AI_SERVICE_KEY environment variable is required. Refusing to start without it.")
+    if key == LEAKED_SAMPLE_KEY:
+        raise RuntimeError("AI_SERVICE_KEY is set to the old public sample value. Please generate a new random key.")
+    return key
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    get_service_key()  # Fail at startup if the key is missing or unsafe
     # Ensure trained ML model bundle is loaded (auto-trains on first boot if missing)
     load_or_train_models()
     yield
@@ -38,8 +52,8 @@ app = FastAPI(
 
 
 def verify_service_key(x_ai_service_key: Optional[str]) -> None:
-    expected = os.getenv("AI_SERVICE_KEY", "").strip()
-    if expected and x_ai_service_key != expected:
+    provided = (x_ai_service_key or "").encode("utf-8")
+    if not hmac.compare_digest(provided, get_service_key().encode("utf-8")):
         raise HTTPException(status_code=401, detail="Invalid x-ai-service-key")
 
 
