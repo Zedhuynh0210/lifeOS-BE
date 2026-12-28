@@ -639,7 +639,7 @@ router.put('/change-password', authenticateToken, userController.changePassword)
  *               idToken:
  *                 type: string
  *                 description: The Google ID Token returned by Google OAuth client
- *                 example: mock_google_token_john@example.com_John%20Doe_googleid12345
+ *                 example: eyJhbGciOiJSUzI1NiIsImtpZCI6Ii4uLiJ9...
  *     responses:
  *       200:
  *         description: Google login/registration successful, returns JWT token

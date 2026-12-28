@@ -20,6 +20,9 @@ const ACCESS_TOKEN_EXPIRES_SECONDS = 15 * 60; // 900 seconds (15 minutes max)
 const REFRESH_TOKEN_EXPIRES_IN = process.env.JWT_REFRESH_EXPIRES_IN || '7d';
 const REFRESH_TOKEN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const MAX_ACTIVE_SESSIONS = 10;
+const MAX_OTP_ATTEMPTS = 5;
+
+const generateSecureOtp = () => String(crypto.randomInt(100000, 1000000));
 
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
@@ -178,12 +181,13 @@ exports.register = async (req, res) => {
       });
     }
 
-    // Generate 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate cryptographically secure 6-digit OTP
+    const otp = generateSecureOtp();
 
-    // Save OTP and expiry on user
+    // Save OTP and expiry on user (reset attempt counter)
     user.otpCode = otp;
     user.otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes expiry
+    user.otpAttempts = 0;
 
     await user.save();
 
@@ -232,11 +236,34 @@ exports.verifyEmail = async (req, res) => {
       });
     }
 
-    // Check if OTP matches and is not expired
-    if (!user.otpCode || user.otpCode !== otp || user.otpExpiresAt < new Date()) {
+    // Check if OTP exists and is not expired
+    if (!user.otpCode || !user.otpExpiresAt || user.otpExpiresAt < new Date()) {
       return res.status(400).json({
         success: false,
+        code: 'OTP_EXPIRED',
         message: 'Invalid or expired OTP code.'
+      });
+    }
+
+    if (String(user.otpCode) !== String(otp).trim()) {
+      user.otpAttempts = (user.otpAttempts || 0) + 1;
+      if (user.otpAttempts >= MAX_OTP_ATTEMPTS) {
+        user.otpCode = null;
+        user.otpExpiresAt = null;
+        user.otpAttempts = 0;
+        await user.save();
+        return res.status(429).json({
+          success: false,
+          code: 'OTP_MAX_ATTEMPTS',
+          message: 'Too many failed OTP attempts. This code has been invalidated; please request a new OTP.'
+        });
+      }
+      await user.save();
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_OTP',
+        remainingAttempts: MAX_OTP_ATTEMPTS - user.otpAttempts,
+        message: `Invalid OTP code. ${MAX_OTP_ATTEMPTS - user.otpAttempts} attempt(s) remaining.`
       });
     }
 
@@ -244,6 +271,7 @@ exports.verifyEmail = async (req, res) => {
     user.isVerified = true;
     user.otpCode = null;
     user.otpExpiresAt = null;
+    user.otpAttempts = 0;
 
     await user.save();
 
@@ -300,10 +328,11 @@ exports.resendOtp = async (req, res) => {
       });
     }
 
-    // Generate new OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate new OTP (reset attempt counter)
+    const otp = generateSecureOtp();
     user.otpCode = otp;
     user.otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+    user.otpAttempts = 0;
 
     await user.save();
 
@@ -433,10 +462,11 @@ exports.forgotPassword = async (req, res) => {
       });
     }
 
-    // Generate 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate cryptographically secure 6-digit OTP (reset attempt counter)
+    const otp = generateSecureOtp();
     user.resetPasswordOtpCode = otp;
     user.resetPasswordOtpExpiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+    user.resetPasswordOtpAttempts = 0;
 
     await user.save();
 
@@ -478,11 +508,34 @@ exports.resetPassword = async (req, res) => {
       });
     }
 
-    // Verify OTP and expiry
-    if (!user.resetPasswordOtpCode || user.resetPasswordOtpCode !== otp || user.resetPasswordOtpExpiresAt < new Date()) {
+    // Verify OTP existence and expiry
+    if (!user.resetPasswordOtpCode || !user.resetPasswordOtpExpiresAt || user.resetPasswordOtpExpiresAt < new Date()) {
       return res.status(400).json({
         success: false,
+        code: 'OTP_EXPIRED',
         message: 'Invalid or expired password reset OTP code.'
+      });
+    }
+
+    if (String(user.resetPasswordOtpCode) !== String(otp).trim()) {
+      user.resetPasswordOtpAttempts = (user.resetPasswordOtpAttempts || 0) + 1;
+      if (user.resetPasswordOtpAttempts >= MAX_OTP_ATTEMPTS) {
+        user.resetPasswordOtpCode = null;
+        user.resetPasswordOtpExpiresAt = null;
+        user.resetPasswordOtpAttempts = 0;
+        await user.save();
+        return res.status(429).json({
+          success: false,
+          code: 'OTP_MAX_ATTEMPTS',
+          message: 'Too many failed OTP attempts. This reset code has been invalidated; please request a new one.'
+        });
+      }
+      await user.save();
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_OTP',
+        remainingAttempts: MAX_OTP_ATTEMPTS - user.resetPasswordOtpAttempts,
+        message: `Invalid password reset OTP code. ${MAX_OTP_ATTEMPTS - user.resetPasswordOtpAttempts} attempt(s) remaining.`
       });
     }
 
@@ -494,6 +547,7 @@ exports.resetPassword = async (req, res) => {
     user.password = hashedPassword;
     user.resetPasswordOtpCode = null;
     user.resetPasswordOtpExpiresAt = null;
+    user.resetPasswordOtpAttempts = 0;
 
     // Automatically verify user if not verified
     if (!user.isVerified) {
@@ -738,49 +792,54 @@ exports.loginGoogle = async (req, res) => {
   try {
     const { idToken } = req.body;
 
-    if (!idToken) {
+    if (!idToken || typeof idToken !== 'string') {
       return res.status(400).json({
         success: false,
         message: 'Google ID Token is required.'
       });
     }
 
-    let payload;
+    if (!process.env.GOOGLE_CLIENT_ID) {
+      return res.status(503).json({
+        success: false,
+        message: 'Google OAuth is not configured on the server.'
+      });
+    }
 
-    // Handle mock token for integration tests
-    if (idToken.startsWith('mock_google_token_')) {
-      const parts = idToken.split('_');
-      // format: mock_google_token_<email>_<name>_<sub>
-      const email = parts[3];
-      const name = parts[4] ? decodeURIComponent(parts[4]) : 'Google User';
-      const sub = parts[5] || 'mock_sub_12345';
-      
-      payload = {
-        email,
-        name,
-        sub,
-        picture: ''
-      };
-    } else {
-      // Verify via Google API
+    let payload;
+    try {
       const ticket = await googleClient.verifyIdToken({
         idToken,
         audience: process.env.GOOGLE_CLIENT_ID
       });
       payload = ticket.getPayload();
+    } catch (verifyErr) {
+      return res.status(401).json({
+        success: false,
+        code: 'INVALID_GOOGLE_TOKEN',
+        message: 'Invalid or expired Google ID Token.'
+      });
     }
 
-    if (!payload || !payload.email) {
-      return res.status(400).json({
+    if (!payload || !payload.email || payload.email_verified !== true) {
+      return res.status(401).json({
         success: false,
-        message: 'Invalid Google ID Token.'
+        code: 'INVALID_GOOGLE_TOKEN',
+        message: 'Invalid Google ID Token or unverified Google email.'
       });
     }
 
     const { email, name, sub: googleId, picture } = payload;
 
     // Find user by googleId or email
-    let user = await User.findOne({ $or: [{ googleId }, { email }] });
+    let user = await User.findOne({ $or: [{ googleId }, { email: email.toLowerCase() }] });
+
+    if (user && user.status === 'DELETED') {
+      return res.status(403).json({
+        success: false,
+        message: 'This account has been deactivated.'
+      });
+    }
 
     if (user) {
       // If user exists but googleId is not linked, link it
@@ -805,8 +864,8 @@ exports.loginGoogle = async (req, res) => {
         expiresIn
       });
     } else {
-      // Generate 6-digit OTP
-      const otp = Math.floor(100000 + Math.random() * 900000).toString();
+      // Generate cryptographically secure 6-digit OTP
+      const otp = generateSecureOtp();
 
       // Create new user (unverified, requires email verification)
       user = new User({
@@ -814,6 +873,7 @@ exports.loginGoogle = async (req, res) => {
         email,
         googleId,
         avatar: picture || '',
+        otpAttempts: 0,
         isVerified: false,
         otpCode: otp,
         otpExpiresAt: new Date(Date.now() + 10 * 60 * 1000) // 10 minutes expiry

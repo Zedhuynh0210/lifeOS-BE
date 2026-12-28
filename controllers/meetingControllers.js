@@ -2435,7 +2435,9 @@ async function finalizeMeetingAttendance(meeting, endedAt = new Date()) {
 }
 
 async function evaluateAbsenceThresholds({ meeting, record, memberUser, now = new Date() }) {
-  const isHost = String(meeting.hostId) === String(record.userId);
+  const hostId = meeting.hostId?._id || meeting.hostId;
+  const memberId = record.userId?._id || record.userId;
+  const isHost = String(hostId) === String(memberId);
   if (isHost || !record.absentSince) return { warningSent: false, alertSent: false };
 
   const thresholdMinutes = Math.max(1, Number(meeting.attendanceSettings?.absenceThresholdMinutes || 10));
@@ -2452,7 +2454,7 @@ async function evaluateAbsenceThresholds({ meeting, record, memberUser, now = ne
     record.warningSentAt = now;
     warningSent = true;
     const remainingMin = Math.max(1, thresholdMinutes - absentMinutes);
-    emitToUser(record.userId, 'meeting:attendance_warning', {
+    emitToUser(memberId, 'meeting:attendance_warning', {
       meetingId: String(meeting._id),
       meetingTitle: meeting.title,
       absentMinutes,
@@ -2474,7 +2476,7 @@ async function evaluateAbsenceThresholds({ meeting, record, memberUser, now = ne
       alertType: 'ABSENCE_TIMEOUT',
       user: memberUser
         ? { _id: memberUser._id, name: memberUser.name, avatar: memberUser.avatar || '' }
-        : { _id: record.userId },
+        : { _id: memberId },
       absentMinutes,
       thresholdMinutes,
       status: record.status,
@@ -2482,23 +2484,23 @@ async function evaluateAbsenceThresholds({ meeting, record, memberUser, now = ne
       message: `${memberName} đã vắng mặt trước camera ${absentMinutes} phút (vượt ngưỡng ${thresholdMinutes} phút).`
     };
 
-    emitToUser(meeting.hostId, 'meeting:attendance_alert', alertPayload);
+    emitToUser(hostId, 'meeting:attendance_alert', alertPayload);
 
     const notification = new Notification({
-      userId: meeting.hostId,
+      userId: hostId,
       title: `Cảnh báo vắng mặt: ${meeting.title}`,
       message: alertPayload.message,
       type: 'MEETING_ATTENDANCE_ALERT',
       metadata: {
         meetingId: meeting._id,
-        memberId: record.userId,
+        memberId,
         alertType: 'ABSENCE_TIMEOUT',
         absentMinutes
       }
     });
     await notification.save();
-    await clearUserCache('notifications', meeting.hostId);
-    await emitNewNotification(meeting.hostId, notification);
+    await clearUserCache('notifications', hostId);
+    await emitNewNotification(hostId, notification);
   }
 
   return { warningSent, alertSent, absentSeconds, absentMinutes };
@@ -2535,6 +2537,18 @@ exports.submitAttendanceHeartbeat = async (req, res) => {
         success: true,
         message: 'AI attendance tracking is disabled for this meeting.',
         data: { enabled: false }
+      });
+    }
+
+    // Enforce host's plan feature: canUseFaceAttendance (PRO)
+    const hostEntitlements = await getUserEntitlements(meeting.hostId);
+    if (!hostEntitlements?.features?.canUseFaceAttendance) {
+      return res.status(403).json({
+        success: false,
+        code: 'UPGRADE_REQUIRED',
+        featureKey: 'canUseFaceAttendance',
+        requiredTier: 'PRO',
+        message: 'AI Face Attendance requires the meeting host to have an active PRO plan.'
       });
     }
 

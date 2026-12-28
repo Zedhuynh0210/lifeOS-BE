@@ -6,7 +6,7 @@ const Friendship = require('../models/Friendship');
 const User = require('../models/User');
 const { cloudinary, isCloudinaryConfigured } = require('../config/cloudinary');
 const { isUserOnline, emitToUser, emitToConversation, emitToUsers } = require('../utils/socket');
-const { checkResourceLimit } = require('../middleware/subscription');
+const { checkResourceLimit, getUserEntitlements } = require('../middleware/subscription');
 
 const formatMessageForClient = (msg) => {
   const obj = typeof msg.toObject === 'function' ? msg.toObject() : { ...msg };
@@ -853,6 +853,25 @@ exports.sendMessage = async (req, res) => {
         success: false,
         message: 'Message content or file attachment is required.'
       });
+    }
+
+    // Enforce plan limit: maxChatFilesPerMessage (FREE: 1, PLUS/PRO: 5, or Admin-configured limit)
+    if (uploadedFiles.length > 0) {
+      const entitlements = await getUserEntitlements(myId);
+      const maxFiles = entitlements?.limits?.maxChatFilesPerMessage;
+      if (maxFiles !== null && maxFiles !== undefined && uploadedFiles.length > maxFiles) {
+        cleanupUploadedFiles(req);
+        return res.status(403).json({
+          success: false,
+          code: 'PLAN_LIMIT_REACHED',
+          limitKey: 'maxChatFilesPerMessage',
+          limit: maxFiles,
+          current: uploadedFiles.length,
+          tier: entitlements.tier,
+          requiredTier: entitlements.tier === 'FREE' ? 'PLUS' : 'PRO',
+          message: `Your ${entitlements.tier} plan allows up to ${maxFiles} file(s) per message. Please upgrade to send more files at once.`
+        });
+      }
     }
 
     let replyToId = null;

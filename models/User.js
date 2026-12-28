@@ -56,6 +56,10 @@ const userSchema = new mongoose.Schema({
     type: Date,
     default: null
   },
+  otpAttempts: {
+    type: Number,
+    default: 0
+  },
   resetPasswordOtpCode: {
     type: String,
     default: null
@@ -63,6 +67,10 @@ const userSchema = new mongoose.Schema({
   resetPasswordOtpExpiresAt: {
     type: Date,
     default: null
+  },
+  resetPasswordOtpAttempts: {
+    type: Number,
+    default: 0
   },
   age: {
     type: Number,

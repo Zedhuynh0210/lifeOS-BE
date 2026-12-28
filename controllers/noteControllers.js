@@ -147,6 +147,7 @@ exports.uploadNoteAttachment = async (req, res) => {
     // Push and save
     note.attachments.push(newAttachment);
     await note.save();
+    await clearUserCache('notes', req.user._id);
 
     return res.status(200).json({
       success: true,

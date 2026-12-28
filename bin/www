@@ -1,5 +1,10 @@
 #!/usr/bin/env node
 
+// Force Vietnam timezone (+07:00) so date boundaries (habits, streaks, calendar, expenses) match VN time on UTC servers like Render
+if (!process.env.TZ) {
+  process.env.TZ = 'Asia/Ho_Chi_Minh';
+}
+
 /**
  * Module dependencies.
  */

@@ -14,22 +14,30 @@ let io = null;
 // Map<userIdString, Set<socketId>> for multi-tab/multi-device online presence
 const onlineUserSockets = new Map();
 
+function normalizeEntityId(idOrDoc) {
+  if (!idOrDoc) return '';
+  if (typeof idOrDoc === 'object' && idOrDoc._id) {
+    return String(idOrDoc._id);
+  }
+  return String(idOrDoc);
+}
+
 function getUserRoom(userId) {
-  return `user:${String(userId)}`;
+  return `user:${normalizeEntityId(userId)}`;
 }
 
 function getConversationRoom(conversationId) {
-  return `conversation:${String(conversationId)}`;
+  return `conversation:${normalizeEntityId(conversationId)}`;
 }
 
 function isUserOnline(userId) {
-  const sockets = onlineUserSockets.get(String(userId));
+  const sockets = onlineUserSockets.get(normalizeEntityId(userId));
   return Boolean(sockets && sockets.size > 0);
 }
 
 function getOnlineUserIds(userIds = []) {
   return userIds
-    .map((id) => String(id))
+    .map((id) => normalizeEntityId(id))
     .filter((id) => isUserOnline(id));
 }
 

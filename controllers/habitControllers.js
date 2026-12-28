@@ -571,12 +571,14 @@ exports.purgeHabit = async (req, res) => {
   }
 };
 
-// Helper to parse a date string (specifically YYYY-MM-DD) in local timezone
+// Helper to parse a date string (specifically YYYY-MM-DD) in Vietnam timezone (+07:00)
 function parseLocalDate(input) {
-  if (!input) return new Date();
-  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input)) {
-    const [year, month, day] = input.split('-').map(Number);
-    return new Date(year, month - 1, day);
+  if (!input) {
+    const todayKey = formatVietnamDateKey(new Date());
+    return new Date(`${todayKey}T00:00:00.000+07:00`);
+  }
+  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
+    return new Date(`${input.trim()}T00:00:00.000+07:00`);
   }
   return new Date(input);
 }
@@ -609,14 +611,9 @@ function getVietnamWeekRange(inputDate) {
   };
 }
 
-// Helper to get Monday of a given date (at 00:00:00.000)
+// Helper to get Monday of a given date in Vietnam timezone (00:00:00.000+07:00)
 function getMonday(d) {
-  const date = new Date(d);
-  const day = date.getDay();
-  const diff = date.getDate() - day + (day === 0 ? -6 : 1);
-  const monday = new Date(date.setDate(diff));
-  monday.setHours(0, 0, 0, 0);
-  return monday;
+  return getVietnamWeekRange(d).weekStart;
 }
 
 // Recalculates and saves streaks for a Habit

@@ -945,6 +945,11 @@ router.get('/:id/attendance', authenticateToken, meetingController.getMeetingAtt
  *       403:
  *         description: Only the host can update attendance settings
  */
-router.patch('/:id/attendance/settings', authenticateToken, meetingController.updateAttendanceSettings);
+router.patch(
+  '/:id/attendance/settings',
+  authenticateToken,
+  requirePlanFeature('canUseFaceAttendance', 'PRO'),
+  meetingController.updateAttendanceSettings
+);
 
 module.exports = router;
