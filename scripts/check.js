@@ -39,6 +39,7 @@ console.log('Syntax check passed.');
 
 console.log('Validating Swagger OpenAPI specification...');
 const swaggerSpec = swaggerJsdoc({
+  failOnErrors: true,
   definition: {
     openapi: '3.0.0',
     info: {
