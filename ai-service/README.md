@@ -1,25 +1,32 @@
 # LifeOS Python AI Service (`ai-service/`)
 
-Dịch vụ AI tách riêng bằng **Python + FastAPI**, phục vụ:
-- **Giai đoạn 3.4:** Phân tích chi tiết Task họp nhóm theo mô hình **Hybrid** (tự train ML bằng `scikit-learn` dự đoán `priority` / `estimatedHours` / `category` + kết hợp **Gemini API** sinh mô tả & `subtasks`).
-- **Giai đoạn 5 (sắp tới):** Điểm danh quét mặt AI qua camera (`/ai/face/*`).
+Dịch vụ AI tách riêng bằng **Python 3.12 + FastAPI**, phục vụ cho LifeOS Backend:
+- **Giai đoạn 3.4 — Phân tích Task (Hybrid ML + LLM):** kết hợp model Machine Learning tự train bằng `scikit-learn` (dự đoán `priority`, `estimatedHours`, `category`) + **Google Gemini (`gemini-3.5-flash-lite`, có retry 503 & fallback đa model)** để sinh mô tả chi tiết, checklist `subtasks` và `risksAndTips`.
+- **Giai đoạn 5 — AI Điểm danh khuôn mặt (`OpenCV` 4.x):** phát hiện khuôn mặt bằng Haar Cascade + trích xuất vector đặc trưng 256 chiều (so khớp cosine similarity) chạy siêu nhẹ trên CPU / Render Free Tier (512 MB RAM).
 
-## 1. Giải thích cấu trúc thư mục (dành cho người mới làm quen Python)
-- `main.py`: File chạy chính (giống `app.js` bên Node.js), khai báo các route `/health`, `/ai/analyze-task`, `/ai/retrain`.
-- `requirements.txt`: Danh sách thư viện cần cài (giống `package.json`).
-- `training/dataset_tasks.json`: Tập dữ liệu mẫu dùng để huấn luyện AI (bạn có thể thêm dòng mới vào đây rồi chạy train lại).
-- `training/train_task_model.py`: Script huấn luyện 3 model ML (`priority`, `hours`, `category`) và lưu ra `artifacts/task_analyzer_models.joblib`.
-- `services/task_analyzer.py`: Logic gọi model đã train + gọi Gemini API (có sẵn fallback nếu chưa có `GEMINI_API_KEY`).
+## 1. Cấu trúc thư mục
+- `main.py`: Ứng dụng FastAPI chính với các endpoint:
+  - `GET /health` (trả về trạng thái server, `pythonVersion`, `cv2Version`, `geminiConfigured`, `faceServiceReady`)
+  - `POST /ai/analyze-task` (phân tích chi tiết task cuộc họp hoặc task cá nhân)
+  - `POST /ai/retrain` (huấn luyện lại model ML từ `dataset_tasks.json`)
+  - `POST /ai/face/extract` (phát hiện mặt & trích xuất vector 256 chiều khi đăng ký hồ sơ)
+  - `POST /ai/face/verify` (kiểm tra có mặt & đối chiếu chính chủ trong phòng họp)
+- `requirements.txt`: Danh sách thư viện Python (`fastapi`, `uvicorn`, `scikit-learn`, `httpx`, `numpy`, `opencv-python-headless<5.0.0`).
+- `.python-version`: Chốt phiên bản Python `3.12.8`.
+- `training/dataset_tasks.json`: Tập dữ liệu mẫu huấn luyện model phân tích task.
+- `training/train_task_model.py`: Script huấn luyện 3 model ML (`priority`, `hours`, `category`) lưu ra `artifacts/task_analyzer_models.joblib`.
+- `services/task_analyzer.py`: Logic chạy Hybrid ML + Gemini API (có fallback offline khi chưa có `GEMINI_API_KEY`).
+- `services/face_attendance.py`: Logic xử lý ảnh OpenCV, phát hiện khuôn mặt và so khớp vector khuôn mặt.
 
 ## 2. Cách chạy ở máy cá nhân (Windows PowerShell)
-1. Cài **Python 3.11+** từ https://www.python.org/downloads/ *(nhớ tick ô **Add Python to PATH** lúc cài)*.
+1. Cài **Python 3.12** từ https://www.python.org/downloads/ *(tick **Add Python to PATH** lúc cài)*.
 2. Mở terminal tại thư mục `ai-service/`:
 ```powershell
 cd "d:\Personal Dashboard\lifeOs\ai-service"
-python -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-copy .env.example .env
+Copy-Item .env.example .env
 ```
 3. Chạy huấn luyện model ML (mất ~2 giây):
 ```powershell
@@ -29,7 +36,7 @@ python training/train_task_model.py
 ```powershell
 uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ```
-5. Kiểm tra Swagger của Python AI Service tại: `http://localhost:8000/docs`.
+5. Kiểm tra Swagger riêng của Python AI Service tại: `http://localhost:8000/docs` và `http://localhost:8000/health`.
 
 ## 3. Kết nối từ Node.js BE (`.env` ở thư mục gốc)
 ```env
@@ -41,4 +48,9 @@ AI_SERVICE_KEY=lifeos_ai_secret_2026
 - **Root Directory:** `ai-service`
 - **Build Command:** `pip install -r requirements.txt && python training/train_task_model.py`
 - **Start Command:** `uvicorn main:app --host 0.0.0.0 --port $PORT`
-- Gắn biến môi trường `AI_SERVICE_KEY` và `GEMINI_API_KEY` (tùy chọn), sau đó copy URL Render của Python AI Service dán vào `AI_SERVICE_URL` trên Node.js BE.
+- **Environment Variables:**
+  - `PYTHON_VERSION` = `3.12.8`
+  - `AI_SERVICE_KEY` = `lifeos_ai_secret_2026`
+  - `GEMINI_API_KEY` = *(key miễn phí từ Google AI Studio — tùy chọn)*
+  - `GEMINI_MODEL` = `gemini-3.5-flash-lite`
+- Copy URL Render của Python AI Service dán vào biến `AI_SERVICE_URL` trên service Node.js BE.
