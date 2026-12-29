@@ -26,5 +26,10 @@
     "socket.io": "^4.8.4",
     "swagger-jsdoc": "^6.3.0",
     "swagger-ui-express": "^5.0.1"
+  },
+  "overrides": {
+    "swagger-jsdoc": {
+      "glob": "^15.0.19"
+    }
   }
 }
