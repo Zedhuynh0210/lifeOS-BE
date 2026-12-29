@@ -7,6 +7,7 @@ const bcrypt = require('bcrypt');
 const { sendEmail } = require('../utils/email');
 const { getJwtSecret } = require('../config/jwt');
 const { buildInitialVerifyOtp, issueOtp, checkOtp, consumeOtp } = require('../utils/otp');
+const { CLEARED_LOGIN_LIMIT, reserveLoginAttempt, clearLoginLimit } = require('../utils/loginLimit');
 const { cloudinary, isCloudinaryConfigured } = require('../config/cloudinary');
 const { clearUserCache } = require('../utils/cache');
 const { emitToUser, emitNewNotification } = require('../utils/socket');
@@ -30,6 +31,23 @@ const sendOtpRateLimited = (res, retryAfterSeconds) => {
     code: 'OTP_RATE_LIMITED',
     retryAfterSeconds,
     message: `Too many verification code requests. Please try again in ${retryAfterSeconds} second(s).`
+  });
+};
+
+// An object such as { "$ne": "a" } would be run as a MongoDB query operator
+const sendInvalidEmail = (res) => res.status(400).json({
+  success: false,
+  code: 'INVALID_EMAIL',
+  message: 'Email must be a text value.'
+});
+
+const sendLoginRateLimited = (res, retryAfterSeconds) => {
+  res.set('Retry-After', String(retryAfterSeconds));
+  return res.status(429).json({
+    success: false,
+    code: 'LOGIN_RATE_LIMITED',
+    retryAfterSeconds,
+    message: `Too many failed login attempts. Please try again in ${Math.ceil(retryAfterSeconds / 60)} minute(s) or reset your password.`
   });
 };
 
@@ -190,6 +208,8 @@ exports.register = async (req, res) => {
       });
     }
 
+    if (typeof email !== 'string') return sendInvalidEmail(res);
+
     // Check if password and confirmPassword match
     if (password !== confirmPassword) {
       return res.status(400).json({
@@ -264,6 +284,8 @@ exports.verifyEmail = async (req, res) => {
       });
     }
 
+    if (typeof email !== 'string') return sendInvalidEmail(res);
+
     const user = await User.findOne({ email });
     if (!user) {
       return res.status(404).json({
@@ -323,6 +345,8 @@ exports.resendOtp = async (req, res) => {
       });
     }
 
+    if (typeof email !== 'string') return sendInvalidEmail(res);
+
     const user = await User.findOne({ email });
     if (!user) {
       return res.status(404).json({
@@ -372,6 +396,14 @@ exports.login = async (req, res) => {
       });
     }
 
+    if (typeof email !== 'string') return sendInvalidEmail(res);
+    if (typeof password !== 'string') {
+      return res.status(400).json({
+        success: false,
+        message: 'Password must be a text value.'
+      });
+    }
+
     // Find user by email
     const user = await User.findOne({ email });
     if (!user) {
@@ -389,6 +421,9 @@ exports.login = async (req, res) => {
       });
     }
 
+    const attempt = await reserveLoginAttempt(user._id);
+    if (!attempt.ok) return sendLoginRateLimited(res, attempt.retryAfterSeconds);
+
     // Check password
     const isMatch = await bcrypt.compare(password, user.password);
     if (!isMatch) {
@@ -397,6 +432,8 @@ exports.login = async (req, res) => {
         message: 'Invalid email or password.'
       });
     }
+
+    await clearLoginLimit(user._id);
 
     // Check if user has verified their email
     if (!user.isVerified) {
@@ -459,6 +496,8 @@ exports.forgotPassword = async (req, res) => {
       });
     }
 
+    if (typeof email !== 'string') return sendInvalidEmail(res);
+
     const user = await User.findOne({ email });
     if (!user) {
       return res.status(404).json({
@@ -502,6 +541,8 @@ exports.resetPassword = async (req, res) => {
 
     if (isPasswordTooShort(newPassword)) return sendPasswordTooShort(res);
 
+    if (typeof email !== 'string') return sendInvalidEmail(res);
+
     const user = await User.findOne({ email });
     if (!user) {
       return res.status(404).json({
@@ -520,7 +561,8 @@ exports.resetPassword = async (req, res) => {
     const updated = await consumeOtp(user._id, 'reset', check.code, {
       password: hashedPassword,
       isVerified: true,
-      refreshTokens: []
+      refreshTokens: [],
+      ...CLEARED_LOGIN_LIMIT
     });
     if (!updated) return sendOtpCheckFailure(res, { status: 'EXPIRED' });
 

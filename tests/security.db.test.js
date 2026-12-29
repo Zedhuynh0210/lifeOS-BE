@@ -188,6 +188,53 @@ test('Security behaviour against MongoDB', { skip: uri ? false : 'TEST_MONGODB_U
     assert.equal(changed.statusCode, 200);
   });
 
+  await t.test('login: 10 failures per 15 minutes, even in parallel, lifted by time or a password reset', async () => {
+    const email = 'login@example.com';
+    const user = await User.create({ name: 'L', email, password: await bcrypt.hash('right123', 4), isVerified: true });
+    // An account created before the counter existed
+    await User.collection.updateOne({ _id: user._id }, { $unset: { loginAttempts: '', loginWindowAt: '' } });
+    const login = (password) => call(controllers.login, { email, password });
+    const fail = (count) => Promise.all(Array.from({ length: count }, (_, i) => login(`wrong${i}`)));
+
+    // A successful login clears earlier failures
+    assert.deepEqual(codes(await fail(9)), { 401: 9 });
+    assert.equal((await login('right123')).statusCode, 200);
+
+    assert.deepEqual(codes(await fail(30)), { 401: 10, LOGIN_RATE_LIMITED: 20 });
+    const locked = await login('right123');
+    assert.equal(locked.statusCode, 429);
+    assert.ok(locked.body.retryAfterSeconds > 0 && locked.body.retryAfterSeconds <= 900);
+    assert.equal(locked.headers['Retry-After'], String(locked.body.retryAfterSeconds));
+
+    await User.updateOne({ email }, { loginWindowAt: new Date(Date.now() - 901000) });
+    assert.equal((await login('right123')).statusCode, 200);
+
+    await fail(10);
+    assert.equal((await login('right123')).statusCode, 429);
+    await User.updateOne({ email }, { resetPasswordOtpCode: '123456', resetPasswordOtpExpiresAt: new Date(Date.now() + 60000) });
+    assert.equal((await call(controllers.resetPassword, { email, otp: '123456', newPassword: 'fresh123' })).statusCode, 200);
+    assert.equal((await login('fresh123')).statusCode, 200);
+  });
+
+  await t.test('query operators are refused in place of an email or password', async () => {
+    const operators = [{ $regex: '^l' }, { $ne: 'a' }, ['login@example.com']];
+    for (const email of operators) {
+      const results = [
+        await call(controllers.register, { name: 'X', email, password: 'pw123456', confirmPassword: 'pw123456' }),
+        await call(controllers.verifyEmail, { email, otp: '123456' }),
+        await call(controllers.resendOtp, { email }),
+        await call(controllers.login, { email, password: 'fresh123' }),
+        await call(controllers.forgotPassword, { email }),
+        await call(controllers.resetPassword, { email, otp: '123456', newPassword: 'pw123456' })
+      ];
+      for (const result of results) {
+        assert.equal(result.statusCode, 400);
+        assert.equal(result.body.code, 'INVALID_EMAIL');
+      }
+    }
+    assert.equal((await call(controllers.login, { email: 'login@example.com', password: { $ne: 'a' } })).statusCode, 400);
+  });
+
   await t.test('weekly habits cannot target more than 7, older ones stay editable', async () => {
     const habits = require('../controllers/habitControllers');
     const user = { _id: new mongoose.Types.ObjectId() };

@@ -312,6 +312,25 @@ const upload = require('../middleware/upload');
  *                 message:
  *                   type: string
  *                   example: Email is not verified. Please verify your email first.
+ *       429:
+ *         description: Too many failed login attempts (10 per 15 minutes per account). Resetting the password lifts the limit.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: false
+ *                 code:
+ *                   type: string
+ *                   example: LOGIN_RATE_LIMITED
+ *                 retryAfterSeconds:
+ *                   type: integer
+ *                   example: 840
+ *                 message:
+ *                   type: string
+ *                   example: Too many failed login attempts. Please try again in 14 minute(s) or reset your password.
  *       500:
  *         description: Server error during login
  */

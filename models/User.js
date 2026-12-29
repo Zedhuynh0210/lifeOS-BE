@@ -96,6 +96,16 @@ const userSchema = new mongoose.Schema({
     type: Date,
     default: null
   },
+  loginAttempts: {
+    type: Number,
+    default: 0,
+    select: false
+  },
+  loginWindowAt: {
+    type: Date,
+    default: null,
+    select: false
+  },
   age: {
     type: Number,
     default: null
